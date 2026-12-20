@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vision - Robot Arm</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111316;color:#e6e6e6;font:14px/1.45 system-ui,-apple-system,sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;background:#1b1e22}
+h1{font-size:18px;margin:0}
+#st{font-size:13px;padding:3px 10px;border-radius:10px;background:#a33}
+#st.ok{background:#2a7}
+#st.paused{background:#b8860b}
+main{display:flex;flex-wrap:wrap;gap:12px;padding:12px}
+#left{flex:1 1 640px;min-width:300px;display:flex;flex-direction:column;gap:8px}
+#frame{align-self:stretch;background:#000;border-radius:8px;overflow:hidden;position:relative}
+#frame img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+#frame canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+#frame.click canvas{cursor:crosshair}
+#frame .cap{position:absolute;left:8px;top:8px;background:#0008;padding:2px 8px;border-radius:6px;font-size:12px;pointer-events:none}
+#note{position:absolute;left:50%;top:14px;transform:translateX(-50%);min-width:300px;max-width:90%;padding:10px 16px;border-radius:10px;font-size:17px;font-weight:600;text-align:center;pointer-events:none;box-shadow:0 2px 12px #0008;transition:opacity .5s}
+#note.learn{background:#5c4400ee;color:#ffd54a}
+#note.done{background:#0d5c3aee;color:#b9f6ca}
+#note.warn{background:#5c1f1fee;color:#ffb3b3}
+#note .bar{height:6px;border-radius:3px;background:#0005;margin-top:8px;overflow:hidden}
+#note .bar i{display:block;height:100%;background:#ffd54a;width:0}
+#pop{position:absolute;display:none;background:#1b1e22ee;border:1px solid #3a414b;border-radius:8px;padding:8px;gap:6px;flex-direction:column;z-index:5;min-width:150px}
+#pop .t{font-size:12px;color:#bbb}
+#msg{min-height:22px;font-size:13px;color:#9fd}
+#msg.err{color:#f88}
+aside{flex:0 1 330px;min-width:270px;display:flex;flex-direction:column;gap:12px}
+.card{background:#1b1e22;border-radius:8px;padding:10px 12px}
+.card h3{margin:0 0 8px;font-size:14px;color:#9fd}
+label{display:block;margin:6px 0 2px;color:#bbb;font-size:13px}
+select,button{background:#2a2f36;color:#eee;border:1px solid #3a414b;border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button.on{background:#2a9d8f;border-color:#2a9d8f}
+button.warn{background:#8a5a12;border-color:#8a5a12}
+input[type=range]{width:100%}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.note{color:#999;font-size:12px;margin-top:6px}
+.hide{display:none}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:3px 4px;text-align:right;border-bottom:1px solid #2a2f36}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+.unk{color:#f88}
+.yes{color:#7d7}
+</style>
+</head>
+<body>
+<header><h1>Vision</h1><span id="st">Đang kết nối...</span></header>
+<main>
+  <div id="left">
+    <div id="frame"><img id="img" alt="Khung ảnh vision"><canvas id="cv"></canvas><span class="cap" id="cap"></span><div id="note" class="hide"><div id="noteT"></div><div class="bar" id="noteB"><i id="noteP"></i></div></div>
+      <div id="pop"><div class="t" id="popT"></div><div id="popB" class="row"></div><button id="popX">Huỷ</button></div>
+    </div>
+    <div class="row" id="frameBar"><button id="relearn2" class="on">Nhận diện lại nền</button><span class="note" style="margin:0">Dọn trống khung làm việc trước khi bấm, chương trình nhận diện nền trong 10 giây.</span></div>
+    <div id="msg"></div>
+  </div>
+  <aside>
+    <div class="card">
+      <h3>Chế độ</h3>
+      <div class="row" id="modes"><button data-m="view">Xem</button><button data-m="label">Gán nhãn vật</button><button data-m="tray">Dạy khay</button></div>
+    </div>
+    <div class="card hide" id="cardLabel">
+      <h3>Gán nhãn vật</h3>
+      <div class="row"><button id="saveAll" class="on">Lưu cả ảnh</button><button class="frz">Dừng hình</button><button id="draw">Vẽ viền</button><button id="undo">Hoàn tác</button></div>
+      <div class="note"><b>Lưu cả ảnh</b>: lưu mọi vật đang khoanh kèm tên chương trình tự nhận (dùng làm dữ liệu huấn luyện YOLO). Không có vật thì lưu thành ảnh nền trống. Tên sai thì bấm <b>Dừng hình</b>, bấm vào vật rồi chọn tên đúng, hoặc chọn "Không phải vật" để xoá. Viền sai thì bấm <b>Vẽ viền</b>, bấm các góc của vật, bấm đúp để xong (Esc để huỷ). Mỗi lần đổi chỗ, đổi hướng vật rồi lưu một ảnh.</div>
+      <table style="margin-top:8px"><thead><tr><th>Hình</th><th></th><th>Số mẫu</th></tr></thead><tbody id="counts"></tbody></table>
+      <div class="row" style="margin-top:8px"><button id="check">Kiểm tra mẫu</button><span id="checkR" class="note" style="margin:0"></span></div>
+    </div>
+    <div class="card hide" id="cardTray">
+      <h3>Dạy khay</h3>
+      <label>Kiểu khay đang dạy</label>
+      <select id="tkind"><option value="khit">Khay khít</option><option value="rong">Khay rộng</option></select>
+      <div class="note" id="trayInfo"></div>
+      <table style="margin-top:6px"><thead><tr><th>Ô</th><th></th><th>Đã dạy</th></tr></thead><tbody id="slots"></tbody></table>
+      <div class="row" style="margin-top:8px"><button class="frz">Dừng hình</button><button id="tclear">Xoá sơ đồ kiểu này</button></div>
+      <div class="note">Đặt khay vào chỗ cố định, bấm vào giữa từng ô trên khung ảnh rồi chọn hình của ô. Mỗi kiểu khay dạy một lần.</div>
+    </div>
+    <div class="card">
+      <h3>Điều khiển đế (servo 1)</h3>
+      <div class="row"><button id="bAxis">1. Bấm tâm trục đế</button><button id="bDir">2. Bấm 1 điểm trên cánh tay</button></div>
+      <div class="row"><button id="bGo">Bấm vào ảnh để quay tới</button></div>
+      <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="bFollow"> Theo vật (vật đã khoá; bấm vào vật để chọn)</label>
+      <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="bFlip"> Đảo chiều (nếu đế quay ngược hướng)</label>
+      <div class="note" id="bNote"></div>
+    </div>
+    <div class="card">
+      <h3>Camera</h3>
+      <div class="row"><select id="cam"></select><button id="find">Tìm camera</button></div>
+      <div class="note" id="names"></div>
+      <div class="row"><label for="exp">Phơi sáng</label><select id="exp"><option value="0">Tự động</option><option value="30000">30 ms</option><option value="20000">20 ms</option><option value="10000">10 ms (bớt chói)</option><option value="5000">5 ms (tối, có thể sọc dưới đèn)</option></select></div>
+      <div class="note" id="expNote"></div>
+      <div class="row"><label for="dn">Khử nhiễu</label><select id="dn"><option value="0">Tắt</option><option value="1">Nhẹ</option><option value="2">Vừa</option><option value="3">Mạnh</option></select></div>
+      <div class="note">Trung bình các khung khi cảnh đứng yên; vật đang di chuyển không bị nhoè. Mạnh hơn thì mịn hơn nhưng vật mới đặt vào hiện chậm hơn một chút.</div>
+    </div>
+    <div class="card">
+      <h3>Tách vật khỏi nền</h3>
+      <label>Cách tách vật</label>
+      <select id="seg"><option value="bg">Trừ nền (học nền 10 giây đầu)</option><option value="dark">Vật tối trên nền sáng</option><option value="yolo">YOLO-seg (model đã huấn luyện)</option></select>
+      <div id="yoloBox">
+        <label>Độ tin tối thiểu: <b id="ycV"></b></label>
+        <input type="range" id="yc" min="0.1" max="0.95" step="0.05">
+        <div class="note" id="ySt"></div>
+      </div>
+      <div id="bgBox">
+        <label>Độ khác nền: <b id="bgV"></b></label>
+        <input type="range" id="bgt" min="3" max="40" step="1">
+        <label>Bỏ bóng đổ khi chỉ tối còn từ: <b id="shV"></b></label>
+        <input type="range" id="sh" min="0.3" max="0.95" step="0.01">
+        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="bright"> Vật sáng hơn nền (bỏ mọi chỗ tối đi: bóng đổ trên nền tối)</label>
+        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="arm"> Bỏ qua tay máy (màu tím), cả chỗ tay đang ở lẫn chỗ tay vừa rời</label>
+        <div class="row" style="margin-top:6px"><button id="relearn">Nhận diện lại nền</button><span id="bgSt" class="note" style="margin:0"></span></div>
+      </div>
+      <div id="darkBox">
+        <label>Ngưỡng tối: <b id="thrV"></b></label>
+        <input type="range" id="thr" min="0.3" max="0.9" step="0.01">
+      </div>
+      <label>Diện tích nhỏ nhất (pixel): <b id="minV"></b></label>
+      <input type="range" id="min" min="50" max="20000" step="50">
+      <label>Khay đang dùng</label>
+      <select id="ttype"><option value="auto">Tự nhận theo cỡ</option><option value="khit">Khay khít</option><option value="rong">Khay rộng</option></select>
+      <label>Hiển thị</label>
+      <div class="row" id="views"><button data-v="image">Ảnh</button><button data-v="mask">Mặt nạ</button><button data-v="seg">Phân vùng</button></div>
+      <div class="note" id="segNote"></div>
+    </div>
+    <div class="card">
+      <h3>Vật nhìn thấy: <span id="cnt">0</span></h3>
+      <div class="note" id="trayState"></div>
+      <div class="row" style="margin-top:4px"><button id="trayEmpty">Khay đang rỗng (xác nhận)</button></div>
+      <table><thead><tr><th>#</th><th>Hình</th><th>Tâm (px)</th><th>Khớp</th><th>Xoay</th></tr></thead><tbody id="objs"></tbody></table>
+    </div>
+  </aside>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const SHAPES=['tru_tron','tru_vuong','luc_giac','tam_giac','cau'];
+const NAMES={tru_tron:'Trụ tròn',tru_vuong:'Trụ vuông',luc_giac:'Lục giác',tam_giac:'Tam giác',cau:'Quả cầu'};
+let S=null,busy=false,dragging=false,mode='view',poly=null,pending=null,wasLearning=false,doneUntil=0;
+function showNote(){
+ const learn=S.seg_mode==='bg'&&!S.bg.ready,n=$('note');
+ if(wasLearning&&!learn&&S.seg_mode==='bg')doneUntil=Date.now()+5000;
+ wasLearning=learn;
+ let cls='',txt='',bar=null;
+ if(learn){cls='learn';txt=`Đang nhận diện nền… còn ${Math.ceil(S.bg.left)} giây. Để trống khung làm việc.`;bar=1-S.bg.left/(S.bg.total||10)}
+ else if(S.seg_mode==='bg'&&Date.now()<doneUntil){cls='done';txt='Đã nhận diện nền xong, có thể đưa vật vào'}
+ else if(S.seg_mode==='bg'&&S.bg.moved){cls='warn';txt='Camera bị xê dịch hoặc ánh sáng đổi nhiều. Giữ cố định camera, dọn trống khung rồi bấm Nhận diện lại nền.'}
+ else if(S.seg_mode==='yolo'&&!S.yolo.loaded){cls='warn';txt=S.yolo.loading?'Đang tải model YOLO…':(S.yolo.error||'Chưa có model YOLO')}
+ n.className=cls?cls:'hide';$('noteT').textContent=txt;
+ $('noteB').classList.toggle('hide',bar===null);if(bar!==null)$('noteP').style.width=Math.max(0,Math.min(1,bar))*100+'%';
+}
+function startStream(){$('img').src='/stream.mjpg?'+Date.now()}
+$('img').onerror=()=>setTimeout(startStream,1000);
+async function api(path){const r=await fetch(path,{cache:'no-store'});return r.json()}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});return r.json()}
+function say(t,err){$('msg').textContent=t||'';$('msg').className=err?'err':''}
+function fillCams(){
+ const sel=$('cam'),list=S.cams.length?S.cams:[{index:S.camera,w:0,h:0}];
+ const cur=[...sel.options].map(o=>o.value).join(',');
+ const want=list.map(c=>String(c.index)).join(',');
+ if(cur!==want){sel.innerHTML='';for(const c of list){const o=document.createElement('option');o.value=c.index;o.textContent=`Camera ${c.index}`+(c.w?` (${c.w}×${c.h})`:'');sel.appendChild(o)}}
+ sel.value=S.camera;
+ $('exp').value=String(S.exposure);
+ $('dn').value=String(S.denoise);
+ $('bright').checked=!!S.bright_only;
+ $('arm').checked=!!S.ignore_arm;
+ if(S.base){const B=S.base;$('bFollow').checked=B.follow;$('bFlip').checked=B.flip;
+  const cal=B.axis&&B.ref?`Đã hiệu chỉnh (hướng tay = ${B.ref.angle}°)`:B.axis?'Còn bước 2':'Chưa hiệu chỉnh';
+  const link=B.linked?`ESP32 đã nối, góc đế ${B.now??'?'}° (giới hạn ${B.lim[0]}–${B.lim[1]}°)`:(B.err?'ESP32: '+B.err:'Chưa nối ESP32 (cắm cáp USB)');
+  const tg=B.follow?(B.tid!=null?` · Đang theo vật số ${B.tid} → ${B.want}°`:' · Chưa có vật đã khoá để theo'):'';
+  $('bNote').textContent=`${cal}. ${link}${tg}${B.target!=null?' (đã chọn vật '+B.target+')':''}`;}
+ $('expNote').textContent=S.exp_err?'Không chỉnh được camera: '+S.exp_err:'Camera USB. Đổi phơi sáng thì app tự học lại nền: dọn trống khung trước khi đổi.';
+ $('names').textContent=S.names.length?'Máy đang có: '+S.names.join(', ')+'. Số thứ tự có thể đổi khi cắm thêm camera, xem hình để chọn đúng.':'';
+}
+function render(){
+ const ok=S.status==='OK',learn=S.seg_mode==='bg'&&!S.bg.ready;
+ $('st').textContent=!ok?S.status:S.frozen?'Đang dừng hình':learn?`Đang nhận diện nền… còn ${Math.ceil(S.bg.left)} s`:`Camera ${S.camera} · ${S.fps} khung/giây`;
+ showNote();
+ $('st').className=!ok?'':S.frozen||learn?'paused':'ok';
+ $('seg').value=S.seg_mode;
+ $('frameBar').classList.toggle('hide',S.seg_mode!=='bg');$('relearn2').disabled=learn;
+ $('bgBox').classList.toggle('hide',S.seg_mode!=='bg');$('darkBox').classList.toggle('hide',S.seg_mode!=='dark');$('yoloBox').classList.toggle('hide',S.seg_mode!=='yolo');
+ if(!dragging)$('yc').value=S.yolo_conf;$('ycV').textContent=Number(S.yolo_conf).toFixed(2);
+ $('ySt').textContent=S.yolo.loaded?'Đã tải model.':S.yolo.loading?'Đang tải model…':S.yolo.error||(S.yolo.model?'Chọn chế độ này để tải model.':'Chưa có model.');
+ if(!dragging){$('bgt').value=S.bg_thr;$('sh').value=S.shadow}
+ $('bgV').textContent=Number(S.bg_thr).toFixed(0);$('shV').textContent=Number(S.shadow).toFixed(2);
+ $('bgSt').textContent=learn?`Đang nhận diện nền… còn ${Math.ceil(S.bg.left)} s. Để trống khung làm việc.`:'Đã nhận diện nền.';
+ $('segNote').textContent=S.seg_mode==='yolo'?'YOLO-seg tự tách và gọi tên từng vật, không cần học nền. Vật bị sót thì giảm "Độ tin tối thiểu", nhận nhầm thì tăng.':S.seg_mode==='bg'?'Vật bị sót thì giảm "Độ khác nền". Nền hoặc bóng bị nhận nhầm thành vật thì tăng "Độ khác nền" hoặc giảm mức "Bỏ bóng đổ". Đổi đèn hay dời camera thì bấm Nhận diện lại nền.':'Vật bị sót thì tăng ngưỡng. Giấy bị nhận nhầm thành vật thì giảm ngưỡng. Xem "Mặt nạ" để biết chương trình đang thấy gì.';
+ $('cap').textContent=S.size[0]?`${S.size[0]}×${S.size[1]}`:'';
+ fillCams();
+ if(!dragging){$('thr').value=S.thr;$('min').value=S.min_area}
+ $('thrV').textContent=Number(S.thr).toFixed(2);$('minV').textContent=S.min_area;
+ $('ttype').value=S.tray_type;
+ document.querySelectorAll('#views button').forEach(b=>b.classList.toggle('on',b.dataset.v===S.view));
+ document.querySelectorAll('.frz').forEach(b=>{b.textContent=S.frozen?'Chạy tiếp':'Dừng hình';b.classList.toggle('warn',S.frozen)});
+ $('cnt').textContent=S.objects.length;
+ const SS={empty:'trống',occupied:'có vật',occupied_unknown:'có vật (chưa rõ hình)',unknown:'chưa rõ'};
+ $('trayState').innerHTML=(S.trays_found||[]).map((tr,i)=>{const st=tr.slot_state||{},ks=Object.keys(tr.slots),by=v=>ks.filter(k=>st[k]===v).map(k=>NAMES[k]+(tr.slot_shape&&tr.slot_shape[k]&&tr.slot_shape[k]!==k?' ('+NAMES[tr.slot_shape[k]]+')':'')).join(', ');
+  const full=ks.filter(k=>st[k]==='occupied'||st[k]==='occupied_unknown');
+  return `Khay ${i+1}: `+(!tr.confirmed?'<b style="color:#e0b000">chưa xác nhận khay rỗng</b> · ':'')+(tr.pinned?'📌 đã ghim · ':'')+(tr.covered?'<i>đang bị che</i> · ':'')+(full.length||tr.count?`<b style="color:#ff9a3c">${tr.count} vật</b>`:(tr.confirmed?'<b>trống</b>':''))+(by('occupied')?' · có vật: '+by('occupied'):'')+(by('occupied_unknown')?' · có vật chưa rõ hình: '+by('occupied_unknown'):'')+(by('empty')?' · ô trống: '+by('empty'):'')+(by('unknown')?' · chưa rõ: '+by('unknown'):'')}).join('<br>')||'Chưa thấy khay';
+ $('objs').innerHTML=S.objects.map((o,i)=>`<tr><td>${o.id||i+1}</td><td class="${o.shape?'':'unk'}">${o.shape?NAMES[o.shape]:'Chưa rõ'}${o.occluded?' (bị che)':''}${o.locked?' 🔒':''}${o.in_tray!=null?` <span style="color:#ff9a3c">[khay ${o.in_tray+1}${o.slot?': ô '+NAMES[o.slot]:''}]</span>`:''}</td><td>${(o.fx??o.cx).toFixed(0)}, ${(o.fy??o.cy).toFixed(0)}</td><td>${Math.round(o.score*100)}%</td><td>${o.shape&&o.shape!=='tru_tron'&&o.shape!=='cau'?o.rot.toFixed(0)+'°':''}</td></tr>`).join('');
+ const total=SHAPES.reduce((a,k)=>a+S.counts[k],0);
+ $('counts').innerHTML=SHAPES.map(k=>`<tr><td>${NAMES[k]}</td><td></td><td>${S.counts[k]}</td></tr>`).join('')+`<tr><td><b>Tổng</b></td><td></td><td><b>${total}</b></td></tr><tr><td>Số ảnh</td><td></td><td>${S.counts.images||0}</td></tr>`;
+ const kind=$('tkind').value,taught=S.trays[kind]||[];
+ $('slots').innerHTML=SHAPES.map(k=>`<tr><td>${NAMES[k]}</td><td></td><td class="${taught.includes(k)?'yes':''}">${taught.includes(k)?'✓':'–'}</td></tr>`).join('');
+ const t=S.tray;
+ $('trayInfo').textContent=t&&t.fixed?`Khay cố định (${t.type==='khit'?'khay khít':'khay rộng'}): ô đặt theo vị trí trên ảnh. Dời camera hay dời khay thì phải dạy lại.`:t?`Thấy khay: dài ${t.L} px, rộng ${t.W} px, nghiêng ${t.angle}°.`+(t.type?` Đang nhận là ${t.type==='khit'?'khay khít':'khay rộng'}.`:' Chưa dạy kiểu khay nào.'):'Không thấy khay trên hình (khay nằm sẵn trong nền, hoặc chưa đặt). Bấm vào giữa từng ô để đặt vị trí cố định của ô.';
+}
+async function poll(){if(busy)return;busy=true;try{S=await api('/api/state');render()}catch(e){$('st').textContent='Mất kết nối với chương trình vision';$('st').className=''}busy=false}
+async function set(q){S=await api('/api/set?'+q);render()}
+function setMode(m){
+ mode=m;closePop();poly=null;drawPoly();
+ document.querySelectorAll('#modes button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
+ $('cardLabel').classList.toggle('hide',m!=='label');$('cardTray').classList.toggle('hide',m!=='tray');
+ $('frame').classList.toggle('click',m!=='view');
+ $('draw').classList.remove('on');
+ say(m==='label'?'Bấm vào một vật trên khung ảnh để gán tên hình.':m==='tray'?'Bấm vào giữa một ô của khay.':'');
+ if(m==='view'&&S&&S.frozen)freeze(false);
+}
+async function freeze(on){S=await api('/api/freeze?on='+(on?1:0));render()}
+function toImg(e){
+ const r=$('cv').getBoundingClientRect(),w=S.size[0]||$('img').naturalWidth,h=S.size[1]||$('img').naturalHeight;
+ return [(e.clientX-r.left)*w/r.width,(e.clientY-r.top)*h/r.height];
+}
+function drawPoly(){
+ const cv=$('cv'),w=(S&&S.size[0])||1280,h=(S&&S.size[1])||720;
+ if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+ const g=cv.getContext('2d');g.clearRect(0,0,w,h);
+ if(!poly||!poly.length)return;
+ g.strokeStyle='#ffd700';g.fillStyle='#ffd70033';g.lineWidth=3;g.beginPath();
+ poly.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));
+ if(poly.length>2){g.closePath();g.fill()}g.stroke();
+ g.fillStyle='#ffd700';for(const [x,y] of poly){g.beginPath();g.arc(x,y,5,0,7);g.fill()}
+}
+function openPop(e,title,onPick,extra){
+ const fr=$('frame').getBoundingClientRect();
+ $('popT').textContent=title;
+ $('popB').innerHTML='';
+ for(const k of extra?[...SHAPES,extra]:SHAPES){const b=document.createElement('button');b.textContent=NAMES[k]||'Không phải vật';b.onclick=()=>{closePop();onPick(k)};$('popB').appendChild(b)}
+ const p=$('pop');p.style.display='flex';
+ const x=Math.min(e.clientX-fr.left+10,fr.width-p.offsetWidth-6),y=Math.min(e.clientY-fr.top+10,fr.height-p.offsetHeight-6);
+ p.style.left=Math.max(6,x)+'px';p.style.top=Math.max(6,y)+'px';
+}
+function closePop(){$('pop').style.display='none';pending=null}
+function done(r){if(r.state){S=r.state;render()}say(r.msg,!r.ok)}
+let baseClick=null;
+function setBaseClick(m){baseClick=m;$('frame').classList.toggle('click',!!m||mode!=='view');$('bGo').classList.toggle('on',m==='go');
+ if(m==='axis')say('Bấm vào tâm trục xoay của đế trên ảnh');else if(m==='dir')say('Bấm vào một điểm trên cánh tay, xa trục đế một chút');else if(m==='go')say('Bấm vào chỗ muốn đế quay tới');}
+$('bAxis').onclick=()=>setBaseClick('axis');
+$('bDir').onclick=()=>setBaseClick('dir');
+$('bGo').onclick=()=>setBaseClick(baseClick==='go'?null:'go');
+$('bFollow').onchange=async e=>done(await api('/api/base?act=follow&on='+(e.target.checked?1:0)));
+$('bFlip').onchange=async e=>done(await api('/api/base?act=flip&on='+(e.target.checked?1:0)));
+$('cv').addEventListener('click',async e=>{
+ if(!S)return;
+ const [x,y]=toImg(e);
+ if(baseClick){
+  const act=baseClick;if(act!=='go')setBaseClick(null);
+  done(await api(`/api/base?act=${act}&x=${x.toFixed(1)}&y=${y.toFixed(1)}`));return;
+ }
+ if(mode==='view'&&S.base&&S.base.follow){
+  let best=null,bd=80;
+  for(const o of S.objects){const d=Math.hypot((o.fx??o.cx)-x,(o.fy??o.cy)-y);if(d<bd){bd=d;best=o}}
+  done(await api('/api/base?act=target&id='+(best?best.id:0)));return;
+ }
+ if(mode==='view')return;
+ if(poly){
+  const last=poly[poly.length-1];
+  if(!last||Math.hypot(last[0]-x,last[1]-y)>3)poly.push([x,y]);
+  drawPoly();return;
+ }
+ if(mode==='label'){
+  const r=await api(`/api/pick?x=${x.toFixed(1)}&y=${y.toFixed(1)}`);
+  if(!r.ok){say(r.msg+(r.tray?'. Muốn dạy ô khay thì chọn chế độ Dạy khay.':'. Viền chưa có thì bấm Vẽ viền.'),true);return}
+  openPop(e,`Vật số ${r.id||r.index+1}`+(r.shape?` (đang nhận: ${NAMES[r.shape]})`:'')+' là:',async k=>done(await post('/api/label',{x,y,shape:k})),'none');
+ }else if(mode==='tray'){
+  const kind=$('tkind').value;
+  openPop(e,`Ô này của ${kind==='khit'?'khay khít':'khay rộng'} là:`,async k=>done(await post('/api/tray/slot',{type:kind,x,y,shape:k})));
+ }
+});
+$('cv').addEventListener('dblclick',()=>{if(poly)finishPoly()});
+function finishPoly(){
+ if(!poly||poly.length<3){say('Viền cần ít nhất 3 điểm',true);return}
+ const pts=poly.map(p=>[+p[0].toFixed(1),+p[1].toFixed(1)]);
+ const r=$('cv').getBoundingClientRect(),lp=poly[poly.length-1],w=S.size[0]||1280,h=S.size[1]||720;
+ const ev={clientX:r.left+lp[0]*r.width/w,clientY:r.top+lp[1]*r.height/h};
+ openPop(ev,'Viền vừa vẽ là:',async k=>{poly=null;drawPoly();$('draw').classList.remove('on');done(await post('/api/label',{poly:pts,shape:k}))});
+}
+$('draw').onclick=()=>{
+ if(poly){finishPoly();return}
+ poly=[];$('draw').classList.add('on');closePop();say('Bấm lần lượt các góc của vật, bấm đúp hoặc bấm lại nút để xong. Esc để huỷ.');
+};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closePop();if(poly){poly=null;drawPoly();$('draw').classList.remove('on');say('Đã huỷ vẽ viền')}}});
+$('popX').onclick=closePop;
+$('undo').onclick=async()=>done(await post('/api/undo'));
+$('saveAll').onclick=async()=>done(await post('/api/label_all'));
+$('check').onclick=async()=>{const r=await api('/api/check');$('checkR').textContent=r.total?`Nhận đúng ${r.correct}/${r.total} mẫu`:'Chưa có mẫu'};
+$('tclear').onclick=async()=>{const kind=$('tkind').value;if(confirm(`Xoá sơ đồ ô của ${kind==='khit'?'khay khít':'khay rộng'}?`))done(await post('/api/tray/clear',{type:kind}))};
+$('tkind').onchange=render;
+document.querySelectorAll('.frz').forEach(b=>b.onclick=()=>freeze(!S.frozen));
+document.querySelectorAll('#modes button').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
+$('cam').onchange=e=>set('camera='+e.target.value);
+$('exp').onchange=e=>set('exposure='+e.target.value);
+$('dn').onchange=e=>set('denoise='+e.target.value);
+$('bright').onchange=e=>set('bright_only='+(e.target.checked?1:0));
+$('arm').onchange=e=>set('ignore_arm='+(e.target.checked?1:0));
+$('ttype').onchange=e=>set('tray_type='+e.target.value);
+$('find').onclick=async()=>{$('find').disabled=true;$('find').textContent='Đang tìm...';try{S=await api('/api/cameras');render()}finally{$('find').disabled=false;$('find').textContent='Tìm camera'}};
+for(const [id,key,lab,dec] of [['thr','thr','thrV',2],['min','min_area','minV',0],['bgt','bg_thr','bgV',0],['sh','shadow','shV',2],['yc','yolo_conf','ycV',2]]){
+ const el=$(id);
+ el.oninput=()=>{dragging=true;$(lab).textContent=Number(el.value).toFixed(dec)};
+ el.onchange=async()=>{await set(key+'='+el.value);dragging=false};
+}
+$('seg').onchange=e=>set('seg_mode='+e.target.value);
+$('relearn').onclick=$('relearn2').onclick=async()=>{S=await api('/api/relearn');render()};
+$('trayEmpty').onclick=async()=>done(await api('/api/tray/empty'));
+document.querySelectorAll('#views button').forEach(b=>b.onclick=()=>set('view='+b.dataset.v));
+setMode(['label','tray'].includes(location.hash.slice(1))?location.hash.slice(1):'view');startStream();poll().then(drawPoly);setInterval(poll,500);
+</script>
+</body>
+</html>

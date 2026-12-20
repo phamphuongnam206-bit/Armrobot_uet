@@ -1,0 +1,120 @@
+<script>
+(async()=>{
+const out=[],fail=[];const log=(...a)=>out.push(a.join(' '));const chk=(c,s)=>{if(!c)fail.push(s)};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));const now=()=>performance.now();
+let H=[];const orig=ws.onmessage;
+ws.onmessage=e=>{orig(e);const m=JSON.parse(e.data);if(m.a)H.push({t:now(),a:[...m.a],tt:[...m.t],play:m.play,n:m.n,ps:m.ps,spd:m.spd,cd:m.cd,msg:m.msg})};
+const last=()=>H[H.length-1];
+const waitSettle=async(max=8000)=>{const t0=now();while(now()-t0<max){await sleep(20);const s=last();if(s&&s.t>t0+5&&s.a.every((v,i)=>v==s.tt[i])&&!s.play)return now()-t0}return -1};
+const msgs=t0=>H.filter(h=>h.t>=t0&&h.msg).map(h=>h.msg);
+const arrive=(i,tg,from)=>{let t=-1;for(const h of H){if(h.t<from)continue;if(h.a[i]==tg){if(t<0)t=h.t}else t=-1}return t<0?-1:t-from};
+const kd=c=>dispatchEvent(new KeyboardEvent('keydown',{code:c})),ku=c=>dispatchEvent(new KeyboardEvent('keyup',{code:c}));
+const put=(id,v)=>{const e=$(id);e.value=v;e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'))};
+const setSpd=async v=>{const r=$('spd');r.value=v;r.dispatchEvent(new Event('input'));await sleep(150)};
+const lowZ=a=>{const D=Math.PI/180,J=(k,s)=>C.dir[k]*(s-C.zero[k])*D,t1=J(0,a[1]),t12=t1+J(1,a[2]),t123=t12+J(2,a[3]),zw=C.L[0]+C.L[1]*Math.sin(t1)+C.L[2]*Math.sin(t12);return Math.min(zw,zw+C.tip*Math.sin(t123))};
+const RUN=location.hash=='#2'?2:1;
+await sleep(300);
+if(RUN==1){
+ log('A) Thanh toc do chung');
+ chk(last().spd==100,'toc do mac dinh khong phai 100');
+ await setSpd(50);chk(last().spd==50,'spd 50 khong ap dung');
+ send('home');await waitSettle();
+ let t0=now();send('s1 30');await waitSettle();
+ const ta=arrive(1,30,t0)/1000;
+ log(`   50%: vai 90->30 toi sau ${ta.toFixed(2)} s (ly thuyet 2.30 s; o 100% la 1.30 s)`);
+ chk(Math.abs(ta-2.30)<0.15,'thoi gian o 50%');
+ send('home');await waitSettle();
+ kd('KeyA');await sleep(1000);ku('KeyA');await waitSettle();
+ const dA=last().tt[0]-90;
+ log(`   Giu A 1 s o 50%: de quay ${dA} do (o 100% la khoang 52)`);
+ chk(dA>=22&&dA<=30,'jog o 50%');
+
+ log('B) Phat lai theo toc do');
+ send('home');await waitSettle();
+ send('rec_start');await sleep(600);send('s0 70');await sleep(600);send('s0 50');await sleep(300);send('rec_stop');await waitSettle();
+ const gaps=async()=>{send('home');await waitSettle();const t0=now();send('play');await waitSettle(10000);
+  const ch=[];let pv=90;for(const h of H){if(h.t<t0)continue;if(h.tt[0]!=pv){ch.push(h.t);pv=h.tt[0]}}
+  return ch.length>=2?[Math.round(ch[0]-t0),Math.round(ch[1]-ch[0])]:[]};
+ await setSpd(100);let g=await gaps();
+ log(`   Luu o 50% (moi diem cach 600 ms), phat o 100%: cach ${g.join(', ')} ms (can ~300)`);
+ chk(g.length==2&&g.every(x=>Math.abs(x-300)<=80),'phat o 100%');
+ await setSpd(50);g=await gaps();
+ log(`   Phat o 50%: cach ${g.join(', ')} ms (can ~600, giong luc luu)`);
+ chk(g.length==2&&g.every(x=>Math.abs(x-600)<=80),'phat o 50%');
+ await setSpd(100);
+
+ log('C) Chan mat ban');
+ send('home');await waitSettle();
+ t0=now();send('s1 15');await waitSettle();send('s2 15');await waitSettle();
+ log(`   Vai 15 roi khuyu 15 (dau kep se xuong ${lowZ([90,15,15,90]).toFixed(0)} mm): khuyu giu ${last().tt[2]} | tin: ${[...new Set(msgs(t0))].join(' | ')}`);
+ chk(last().tt[2]==90&&msgs(t0).some(m=>/Chan/.test(m)),'khong chan mat ban');
+ send('home');await waitSettle();send('s1 50');await waitSettle();send('s2 80');await waitSettle();send('s3 50');await waitSettle();
+ put('gZ',180);await sleep(100);
+ chk(C.floor==180,'o nhap gioi han mat ban khong ap dung');
+ t0=now();kd('KeyE');await sleep(3000);ku('KeyE');await waitSettle();
+ const lz=lowZ(last().tt);
+ log(`   Tu 50/80/50 (thap nhat ${lowZ([90,50,80,50]).toFixed(0)} mm), gioi han 180 mm, giu E 3 s: dung khi diem thap nhat con ${lz.toFixed(1)} mm | tin: ${[...new Set(msgs(t0))].join(' | ')}`);
+ chk(lz>=180&&lz<=195&&msgs(t0).some(m=>/Chan/.test(m)),'IK khong dung truoc mat ban');
+ const b0=last().tt[0];kd('KeyE');kd('KeyA');await sleep(500);ku('KeyA');ku('KeyE');await waitSettle();
+ log(`   Giu A+E khi da cham gioi han: de ${b0} -> ${last().tt[0]} (van xoay duoc), diem thap nhat ${lowZ(last().tt).toFixed(1)} mm`);
+ chk(last().tt[0]>b0+10&&lowZ(last().tt)>=180,'A+E');
+ put('gZ',10);await sleep(100);chk(C.floor==10,'tra gioi han');
+ send('home');await waitSettle();
+
+ log('D) Tab Hieu chinh');
+ tab('H');await sleep(50);
+ chk($('slotH').contains($('model'))&&!$('pageH').hidden,'mo hinh khong sang tab Hieu chinh');
+ const tA=last().tt[0];kd('KeyA');await sleep(300);ku('KeyA');await sleep(100);
+ chk(last().tt[0]==tA,'ban phim van dieu khien o tab Hieu chinh');
+ put('ct0',120);await waitSettle();chk(last().a[0]==120,'goc thu khong chay');
+ const def1=C.servos[1].pmin;send('cal 1 pul 500 2400');send('cal 1 lim 15 165');await sleep(100);
+ put('cc1',1500);await sleep(100);
+ log(`   Vai: Tam 90 do 1450 -> 1500 us: xung ${C.servos[1].pmin}-${C.servos[1].pmax}, chua luu=${last().cd}, o ghi "${$('cp1').textContent}"`);
+ chk(C.servos[1].pmin==550&&C.servos[1].pmax==2450&&last().cd==1,'doi tam xung');
+ t0=now();put('cr1',100);await sleep(100);
+ log(`   Dai = 100 us (sai): giu ${C.servos[1].pmax-C.servos[1].pmin}, o nhap ve ${$('cr1').value} | tin: ${msgs(t0).join(' | ')}`);
+ chk(C.servos[1].pmax-C.servos[1].pmin==1900&&+$('cr1').value==1900&&msgs(t0).some(m=>/khong hop le/.test(m)),'khong tu choi gia tri sai');
+ $('cn1').value=20;put('cx1',150);await sleep(100);
+ chk(C.servos[1].min==20&&C.servos[1].max==150&&+$('r1').max==150&&+$('ct1').max==150,'gioi han goc khong cap nhat thanh truot');
+ send('s1 165');await waitSettle();chk(last().tt[1]==150&&last().a[1]==150,'khong kep theo gioi han moi');
+ t0=now();put('cx1',120);await waitSettle();
+ let jump=0;{let p=null;for(const h of H){if(h.t<t0)continue;if(p!==null)jump=Math.max(jump,Math.abs(h.a[1]-p));p=h.a[1]}}
+ log(`   Thu hep max vai 150 -> 120 khi dang o 150: ve ${last().a[1]}, buoc lon nhat giua 2 lan cap nhat ${jump} do`);
+ chk(last().a[1]==120&&jump<=4,'thu hep gioi han bi giat');
+ put('ch3',100);put('cq3',100);await sleep(100);chk(C.servos[3].home==100&&C.servos[3].park==100,'mac dinh / park');
+ put('gz1',85);$('gd1').value='-1';$('gd1').dispatchEvent(new Event('change'));await sleep(100);
+ chk(C.zero[1]==85&&C.dir[1]==-1,'dong hoc');
+ put('gF',51.2);await sleep(100);
+ log(`   Tan so do duoc 51.2 Hz -> thach anh ${C.osc} Hz (can ${Math.round(51.2*4096*122)}), o hien ${$('gF').value} Hz`);
+ chk(Math.abs(C.osc-51.2*4096*122)<2&&$('gF').value=='51.20','tan so');
+ put('cs0',45);put('ca0',150);await sleep(100);chk(C.servos[0].v==45&&C.servos[0].acc==150,'toc do/gia toc');
+ chk($('bSave').classList.contains('dirty')&&/chưa lưu/.test($('calSt').textContent),'khong bao chua luu');
+ send('play');await sleep(50);t0=now();send('cal 0 vel 50');await sleep(60);
+ chk(C.servos[0].v==45&&msgs(t0).some(m=>/Dang phat lai/.test(m))&&$('calS').classList.contains('lock'),'hieu chinh khong bi khoa khi phat');
+ send('play_stop');await waitSettle();
+ send('cal_save');await sleep(100);chk(last().cd==0&&!$('bSave').classList.contains('dirty'),'luu');
+ send('cal_default');await sleep(100);chk(C.servos[1].pmin==def1&&C.dir[1]==1&&last().cd==1,'so goc');
+ send('cal_load');await sleep(100);chk(C.servos[1].pmin==550&&C.dir[1]==-1&&last().cd==0,'doc lai');
+ log(`   Luu / so goc / doc lai: dung`);
+ tab('C');await sleep(50);chk($('slotC').contains($('model')),'mo hinh khong ve tab Controller');
+ await setSpd(70);await sleep(1300);
+ const n0=last().ps;$('bPath').click();await sleep(300);log(`   truoc khi bam Luu vao ESP32: da luu=${n0}`);chk(n0==0,'khong duoc tu luu');
+ log(`   Toc do 70%, lo trinh ${last().n} diem (da luu: ${last().ps})`);
+ chk(last().ps==1&&last().n==3,'lo trinh chua luu');
+}else{
+ const s1=C.servos[1],L=last();
+ log(`E) Mo lai trang: vai xung ${s1.pmin}-${s1.pmax}, gioi han ${s1.min}-${s1.max}, mac dinh co tay ${C.servos[3].home}, khuyu ${C.zero[1]}/${C.dir[1]}, thach anh ${C.osc}, de v=${C.servos[0].v} a=${C.servos[0].acc}`);
+ log(`   toc do ${L.spd}% (thanh truot ${$('spd').value}), lo trinh ${L.n} diem (da luu: ${L.ps}), khoi dong o co tay ${L.a[3]} (park)`);
+ chk(s1.pmin==550&&s1.pmax==2450&&s1.min==20&&s1.max==120&&C.servos[3].home==100&&C.zero[1]==85&&C.dir[1]==-1&&Math.abs(C.osc-25585254)<2&&C.servos[0].v==45&&C.servos[0].acc==150,'hieu chinh mat sau khi mo lai');
+ chk(L.spd==70&&+$('spd').value==70,'toc do mat');
+ chk(L.n==3&&L.ps==1,'lo trinh mat');
+ chk(L.a[3]==100,'khong khoi dong o tu the park moi');
+ chk(+$('cc1').value==1500&&+$('cr1').value==1900&&+$('cx1').value==120,'o nhap khong hien so da luu');
+ const t0=now();send('play');await waitSettle(10000);
+ chk(H.some(h=>h.t>=t0&&h.msg=='Phat xong'),'khong phat duoc lo trinh da luu');
+ log('   Phat lai lo trinh da luu: xong');
+}
+log(fail.length?'KET QUA: LOI -> '+fail.join('; '):'KET QUA: TAT CA DAT');
+const pre=document.createElement('pre');pre.id='out';pre.textContent=out.join('\n');document.body.appendChild(pre);
+})();
+</script>

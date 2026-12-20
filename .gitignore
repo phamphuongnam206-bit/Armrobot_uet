@@ -1,0 +1,10 @@
+.pio/
+venv/
+.DS_Store
+firmware/compile_commands.json
+tests/.out/
+.vscode/settings.json
+__pycache__/
+*.py[cod]
+vision/tools/uvc_ctl
+vision/data/*.bak.npz

@@ -1,0 +1,30 @@
+{
+  "camera": 0,
+  "width": 1920,
+  "height": 1080,
+  "thr": 0.8,
+  "min_area": 1500,
+  "tray_min_area": 15000,
+  "sphere_min_px": 70,
+  "tray_type": "auto",
+  "seg_mode": "bg",
+  "bg_thr": 10.0,
+  "shadow": 0.7,
+  "bg_adapt": true,
+  "yolo_conf": 0.5,
+  "exposure": 5000,
+  "denoise": 2,
+  "bright_only": true,
+  "ignore_arm": true,
+  "base_axis": [
+    922.8,
+    994.3
+  ],
+  "base_ref": {
+    "x": 510.6,
+    "y": 582.1,
+    "angle": 44
+  },
+  "base_follow": true,
+  "base_flip": false
+}
