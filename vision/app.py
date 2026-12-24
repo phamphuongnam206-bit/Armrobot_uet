@@ -12,17 +12,22 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
+from aim import AXIS_Z, Turner, click_goal, pick_goal, place_goal, us_deg
 from dataset import Dataset
-from draw import render, semantic
+from draw import draw_aim, draw_plan, render, semantic
 from denoise import Denoise, LEVELS as DENOISE_LEVELS
 from markers import Markers, camera_shift, move_marks, draw as draw_markers, drop as drop_markers, inside as in_region
 from basectl import BaseFollow, base_angle, draw_base
 from bg import Background, arm_mask
+from blocks import Finder
+from camera import Camera
+from decide import Decider, tray_gap
 from seg import find_objects
 from shapes import NAMES, SHAPES, add_faces, classify, face_rescue, split_from_samples
 from track import Tracker
 from slots import TrayLearner, TrayWatch, foreground_trays, in_trays, not_tray, occupancy, remember_fits, slot_objects, trust_slot_shapes
 from tray import TRAY_TYPES, Trays, orient, split_tray, tray_pose
+from trayfit import TrayEye
 
 HERE = pathlib.Path(__file__).resolve().parent
 CFG_PATH = HERE / "config.json"
@@ -33,7 +38,7 @@ TRAY_PINS = HERE / "data" / "tray_pins.npz"
 DEFAULT_CFG = {"camera": 0, "width": 1920, "height": 1080, "thr": 0.8, "min_area": 400, "tray_min_area": 15000,
                "sphere_min_px": 70, "tray_type": "auto", "seg_mode": "bg", "bg_thr": 10.0, "shadow": 0.7, "bg_adapt": True,
                "yolo_conf": 0.5, "exposure": 0, "denoise": 0, "bright_only": False, "ignore_arm": False,
-               "base_axis": None, "base_ref": None, "base_follow": False, "base_flip": False}
+               "base_axis": None, "base_ref": None, "base_follow": False, "base_flip": False, "aim": None}
 UVC_TOOL = HERE / "tools" / "uvc_ctl"
 EXPOSURES = (0, 5000, 10000, 20000, 30000)
 MAX_CAMS = 5
@@ -44,6 +49,8 @@ REF_W = 1280
 REUSE_PX = 0.8
 REUSE_AREA = 0.02
 COVER_FRAC = 0.3
+SEG_MODES = ("model", "bg", "dark", "yolo")
+NO_MARKS = "Chưa thấy đủ 4 mã trên bàn"
 
 
 def load_cfg(path):
@@ -157,6 +164,14 @@ class Engine:
         self.tray_watch = TrayWatch(path=None if image is not None else TRAY_PINS)
         self.tray_learn = TrayLearner()
         self.base = BaseFollow()
+        self.turner = Turner(self.base, cfg["aim"])
+        self.cam = Camera()
+        self.finder = Finder()
+        self.tray_eye = TrayEye()
+        self.decider = Decider()
+        self.decision = None
+        if cfg["seg_mode"] == "model":
+            cfg["base_follow"] = False
         self.found_trays = []
         self.model_path = model_path
         self.yolo = None
@@ -257,6 +272,7 @@ class Engine:
         self.moved_n = 0
         self.tracker.reset()
         self.bg.reset()
+        self.reset_model()
         if self.bg_image is not None:
             self.bg.set_image(self.bg_image)
         elif load and not self.fake:
@@ -264,6 +280,56 @@ class Engine:
             if extra is not None:
                 self.bg_saved = True
                 self.bg_marks = {int(k): np.float32(v) for k, v in extra.get("marks", {}).items()} or None
+
+    def reset_model(self):
+        self.finder.reset()
+        self.tray_eye.reset()
+        self.decider.reset()
+        self.decision = None
+        self.turner.reset()
+
+    def step_model(self, frame, frame_id, found, roi):
+        live = frame_id is None
+        now = time.monotonic()
+        h, w = frame.shape[:2]
+        if self.track_mode != "model":
+            self.track_mode = "model"
+            self.tracker.reset()
+            self.reset_model()
+        self.cam.update(found, cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        quads = [m["pts"] for m in found]
+        objs, trays, mask, blind = [], [], np.zeros((h, w), np.uint8), None
+        if roi is None or not self.cam.ready:
+            blind = NO_MARKS
+        else:
+            shot = self.finder.look(frame, roi, quads)
+            trays = self.tray_eye.update(self.cam, shot, now)
+            objs, mask = self.finder.detect(frame, self.cam, roi, quads, [t["hull"] for t in trays], shot)
+            if live:
+                busy = cv2.resize(((shot.white > 0) | shot.arm).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+                objs = self.tracker.update(objs, covered=self.covered(frame, busy))
+            for o in objs:
+                o["in_tray"], o["slot"] = next((k for k, t in enumerate(trays) if o.get("mx") is not None
+                                                and tray_gap(t, o["mx"], o["my"]) < 0), None), None
+        if live:
+            self.decision = self.decider.update(objs, trays, self.cfg["tray_type"], now, blind, self.turner.why_not)
+            if not self.fake and self.cfg["base_follow"]:
+                self.turner.follow(self.decision)
+        self.found_trays = trays
+        with self.lock:
+            if self.frozen_id != frame_id:
+                return
+            self.snap = {"frame": frame, "objs": objs, "tray": None, "tray_obj": None, "id": frame_id, "trays": trays}
+            marks = self.data.marks(frame_id) if frame_id else []
+        base = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR) if self.view == "mask" else \
+            semantic(frame, objs, mask) if self.view == "seg" else frame
+        out = render(base, objs, None, marks, trays)
+        draw_aim(out, self.cam, self.turner)
+        draw_markers(out, found)
+        if roi is not None:
+            cv2.polylines(out, [np.round(roi).astype(np.int32)], True, (0, 165, 255), 2, cv2.LINE_AA)
+        draw_plan(out, self.decision, trays)
+        self.publish(out)
 
     def analyse(self, frame, learn=True, roi=None):
         k = frame.shape[1] / REF_W
@@ -321,7 +387,74 @@ class Engine:
         self.tray_watch.confirm()
         return {"ok": True, "msg": "Đã ghi nhận: các khay đang thấy là khay rỗng. Giữ khay yên 3 giây để học vào nền."}
 
+    def aim_cmd(self, q):
+        act, t, d = q.get("act"), self.turner, self.decision
+        if act in ("axis", "go", "nudge"):
+            try:
+                x, y, us = (float(q.get(k, 0)) for k in ("x", "y", "us"))
+            except ValueError:
+                x = y = us = math.nan
+            if not math.isfinite(x + y + us):
+                return False, "Số gửi lên không đúng"
+        if act in ("axis", "go") and not self.cam.ready:
+            return False, NO_MARKS
+        if act == "axis":
+            t.aim.axis = [round(float(v), 1) for v in self.cam.table(self.cam.lift([[x, y]], AXIS_Z))[0]]
+            t.aim.fit()
+            return True, "Đã đặt tâm trục đế"
+        if act == "go":
+            with self.lock:
+                snap = self.snap
+            return t.go(click_goal(self.cam, snap["objs"], snap.get("trays", []), x, y))
+        if act == "pick":
+            if not (d and d["pick"]):
+                return False, "Chưa có vật nào để quay tới"
+            t.plan = d
+            return t.go(pick_goal(d))
+        if act == "place":
+            plan = t.plan or d
+            if not (plan and plan["place"]):
+                return False, "Chưa có ô nào để quay tới"
+            self.cfg["base_follow"] = False
+            return t.go(place_goal(plan, self.found_trays))
+        if act == "nudge":
+            if not self.base.nudge(us):
+                return False, f"Không quay được đế: {self.base.err}"
+            return True, f"Đế ở {self.base.us:.0f} µs ({us_deg(self.base.us):.1f}°)"
+        if act == "save":
+            if not t.aim.axis:
+                return False, "Làm bước 1 trước: bấm tâm trục đế"
+            if t.goal is None and d and d["pick"]:
+                t.goal = pick_goal(d)
+            if t.goal is None:
+                return False, "Chưa có vật nào để lưu điểm"
+            return t.save()
+        if act == "drop":
+            return t.aim.drop(q.get("n", ""))
+        if act == "clear":
+            t.aim.rows = []
+            t.aim.fit()
+            return True, "Đã xoá hết điểm đã lưu"
+        if act == "follow":
+            self.cfg["base_follow"] = False
+            if q.get("on") != "1":
+                return True, "Đã tắt tự quay"
+            if t.aim.model is None:
+                return False, "Đế chưa hiệu chỉnh, làm bước 1 và 2 trước"
+            if self.base.where() is None:
+                return False, f"Chưa nối được ESP32: {self.base.err}"
+            t.reset()
+            self.cfg["base_follow"] = True
+            return True, "Đã bật tự quay tới vật"
+        return False, "Lệnh đế không hợp lệ"
+
     def base_cmd(self, q):
+        if self.mode() == "model":
+            ok, msg = self.aim_cmd(q)
+            self.cfg["aim"] = self.turner.aim.dump()
+            if not self.fake:
+                save_cfg(self.cfg_path, self.cfg)
+            return {"ok": ok, "msg": msg, "state": self.state()}
         act = q.get("act")
         try:
             x, y = float(q.get("x", "nan")), float(q.get("y", "nan"))
@@ -383,6 +516,9 @@ class Engine:
     def step(self, frame, frame_id):
         found = self.markers.detect(frame)
         roi = self.markers.region()
+        if self.mode() == "model":
+            self.step_model(frame, frame_id, found, roi)
+            return
         self.bg.use_match = roi is None
         if frame_id is None and self.bg.ready and self.bg_marks:
             H = camera_shift(self.bg_marks, {m["id"]: m["pts"] for m in found if not m["held"]})
@@ -661,7 +797,13 @@ class Engine:
                                                             for k, v in tray["slots"].items()}},
             "trays": {k: self.trays.shapes(k) for k in self.trays.data},
             "base": self.base.state(self.cfg),
+            "decision": self.decision if self.mode() == "model" else None,
+            "aim": self.turner.state(self.decision, snap.get("trays", [])) if self.mode() == "model" else None,
+            "lens": {"ready": self.cam.ready, "err": None if self.cam.err is None else round(self.cam.err, 2),
+                     "height": round(self.cam.height)},
             "trays_found": [{"L": round(t["L"]), "W": round(t["W"]), "angle": round(t["angle"], 1),
+                             "kind": t.get("kind"), "name": t.get("name"), "still": bool(t.get("still")), "sure": bool(t.get("sure", True)),
+                             "slot_mm": {k: [round(v[0], 1), round(v[1], 1)] for k, v in t.get("slot_mm", {}).items()},
                              "count": t.get("count", 0), "occupied": t.get("occupied", []),
                              "confirmed": bool(t.get("confirmed")), "covered": bool(t.get("covered")),
                              "pinned": bool(t.get("pinned")),
@@ -678,7 +820,8 @@ class Engine:
                          "occluded": bool(o.get("occluded")),
                          "locked": bool(o.get("locked")), "held": bool(o.get("held")),
                          "in_tray": o.get("in_tray"), "slot": o.get("slot"),
-                         "rot": round(o.get("rot", 0.0), 1)} for i, o in enumerate(snap["objs"])],
+                         "mm": None if o.get("mx") is None else [round(o["mx"], 1), round(o["my"], 1)],
+                         "touch": bool(o.get("touch")), "rot": round(o.get("rot", 0.0), 1)} for i, o in enumerate(snap["objs"])],
         }
 
 
@@ -812,7 +955,9 @@ class Handler(BaseHTTPRequestHandler):
                 eng.request_relearn()
         except ValueError:
             return
-        if q.get("seg_mode") in ("bg", "dark", "yolo"):
+        if q.get("seg_mode") in SEG_MODES:
+            if q["seg_mode"] != eng.cfg["seg_mode"]:
+                eng.cfg["base_follow"] = False
             eng.cfg["seg_mode"] = q["seg_mode"]
             if q["seg_mode"] == "yolo" and eng.yolo is None:
                 eng.yolo_err = None

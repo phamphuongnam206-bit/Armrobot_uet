@@ -11,11 +11,12 @@ import termios
 import time
 import tty
 
-PATTERNS = ("/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/cu.SLAB_USBtoUART*")
+PATTERNS = ("/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/cu.SLAB_USBtoUART*", "/dev/cu.usbmodem*")
 ACK_S = 3.0
 DONE_S = 30.0
 PITCH = re.compile(r"goc kep (-?\d+)")
-ROW = re.compile(r"s(\d)\s+\S+\s+PCA CH\d+\s+\[(-?\d+)\.\.(-?\d+)\].*?lenh=(-?\d+)")
+ROW = re.compile(r"s(\d)\s+\S+\s+PCA CH\d+\s+\[(-?\d+)\.\.(-?\d+)\] xung (\d+)-(\d+) us.*?lenh=(-?\d+)")
+US_NOW = re.compile(r"us=(\d+) \[(\d+)\.\.(\d+)\]")
 
 
 class ArmError(Exception):
@@ -46,6 +47,17 @@ def num(v):
     if not math.isfinite(v):
         raise ArmError(f"Gia tri sai: {v}")
     return f"{v:.1f}"
+
+
+def joint(m, exact):
+    lo, hi, us0, us180, deg = (int(v) for v in m.groups()[1:])
+    k = (us180 - us0) / 180.0
+    if exact:
+        us, lo_us, hi_us = (int(v) for v in exact.groups())
+    else:
+        us, (lo_us, hi_us) = us0 + k * deg, sorted((us0 + k * lo, us0 + k * hi))
+    return {"deg": deg, "lo": lo, "hi": hi, "us": us, "lo_us": lo_us, "hi_us": hi_us, "us0": us0, "per_deg": k,
+            "fine": bool(exact)}
 
 
 class Arm:
@@ -116,7 +128,7 @@ class Arm:
         except OSError:
             raise ArmError("Mat ket noi USB voi ESP32")
 
-    def angles(self, wait_s=1.5):
+    def status(self, wait_s=1.5):
         self.send("?")
         deadline = time.monotonic() + wait_s
         got = {}
@@ -126,7 +138,7 @@ class Arm:
                 break
             m = ROW.search(line)
             if m:
-                got[int(m.group(1))] = (int(m.group(4)), int(m.group(2)), int(m.group(3)))
+                got[int(m.group(1))] = joint(m, US_NOW.search(line))
         if not got:
             raise ArmError("ESP32 khong tra loi lenh ?")
         return got

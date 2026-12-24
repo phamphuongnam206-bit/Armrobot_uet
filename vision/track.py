@@ -16,6 +16,7 @@ LOCK_GATE_PX = 80.0
 LOCK_GATE_K = 1.5
 LOCK_MISS_S = 1.0
 LOCK_SAME = 0.3
+CLASH_N = 8
 
 
 def mean_angle(values, period):
@@ -49,6 +50,7 @@ class Track:
         self.locked = None
         self.ref = None
         self.merged = False
+        self.clash = 0
         self.last = None
         self.votes = deque([obj.get("shape")], maxlen=VOTES)
         self.scores = deque([obj.get("score", 0.0)], maxlen=VOTES)
@@ -64,6 +66,9 @@ class Track:
     def smooth(self, out):
         out["cx"] = sum(h["cx"] for h in self.hist) / len(self.hist)
         out["cy"] = sum(h["cy"] for h in self.hist) / len(self.hist)
+        if all(h.get("mx") is not None for h in self.hist):
+            for key in ("fx", "fy", "mx", "my", "bx", "by"):
+                out[key] = sum(h[key] for h in self.hist) / len(self.hist)
         period = PERIOD.get(out.get("shape"))
         rots = [h["rot"] for h in self.hist if "rot" in h and h.get("shape") == out.get("shape")]
         if period and rots:
@@ -75,6 +80,14 @@ class Track:
         return max(GATE_PX, GATE_K * max(self.obj.get("size", 0.0), obj.get("size", 0.0)))
 
     def follow(self, now):
+        shape = self.obj.get("shape")
+        self.clash = self.clash + 1 if self.locked and self.obj.get("model") and shape and shape != self.locked else 0
+        if self.clash >= CLASH_N:
+            self.locked, self.ref, self.clash = None, None, 0
+            self.votes.clear()
+            self.scores.clear()
+            self.votes.append(shape)
+            self.scores.append(self.obj.get("score", 0.0))
         if self.locked:
             return
         v = vote(self.votes)

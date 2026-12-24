@@ -1,7 +1,8 @@
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "vision"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from fakebase import FakeLink
 from arm import ArmError
 from basectl import BaseFollow, base_angle
 
@@ -22,20 +23,6 @@ check(round(base_angle(cfg, 1360, 900)) == 180, "ben phai man hinh phai la goc l
 check(round(base_angle(dict(cfg, base_flip=True), 560, 900)) == 180, "dao chieu phai doi dau")
 check(base_angle({"base_axis": [1, 1]}, 5, 5) is None, "chua hieu chinh thi khong tinh")
 print("1) goc: thang 90, trai 0, phai 180, dao chieu dung")
-
-
-class FakeLink:
-    def __init__(self):
-        self.sent = []
-
-    def angles(self):
-        return {0: (90, 10, 180)}
-
-    def send(self, cmd):
-        self.sent.append(cmd)
-
-    def close(self):
-        pass
 
 
 link = FakeLink()
@@ -73,6 +60,15 @@ def broken():
 
 bad = BaseFollow(opener=broken)
 check(bad.move(90) is False and "USB" in (bad.err or ""), "khong co ESP32 thi bao loi, khong treo")
+check(bad.turn(1665) is False and bad.nudge(10) is False and bad.where() is None, "khong co ESP32 thi quay theo xung cung phai bao loi")
 print("3) khong co ESP32: bao loi", bad.err)
+
+link = FakeLink(us=1712)
+b = BaseFollow(opener=lambda: link)
+check(b.where() == 1712 and b.lim_us == (400, 2789) and b.now == 87 and b.lim == (10, 180) and not link.sent, f"doc xung: {b.us} {b.lim_us} {b.now}")
+b.move(45)
+check(link.sent == ["s0 45"] and b.us is None and abs(b.where() - 2297.5) < 1, f"lenh do roi doc lai xung: {b.us}")
+check(b.turn(3000) and link.sent[-1] == "u0 2789" and b.turn(100) and link.sent[-1] == "u0 400", f"kep trong gioi han: {link.sent}")
+print("4) doc xung va quay theo xung:", link.sent)
 print("\nKET QUA:", f"{fail} LOI" if fail else "TAT CA DAT")
 sys.exit(1 if fail else 0)

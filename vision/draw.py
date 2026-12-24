@@ -1,6 +1,8 @@
 import cv2
 import numpy as np
 
+from aim import AXIS_Z
+from basectl import MAGENTA
 from shapes import SHORT
 
 GREEN = (60, 220, 60)
@@ -23,6 +25,11 @@ def text(img, s, org, color, scale=0.6):
     cv2.putText(img, s, org, FONT, scale, color, thick, cv2.LINE_AA)
 
 
+PLAN_AT = (14, 84)
+KIND_PLAIN = {"khit": "khay khit", "rong": "khay rong"}
+PLAIN = {"Chưa thấy đủ 4 mã trên bàn": "Chua thay du 4 ma", "Chưa thấy khay": "Chua thay khay",
+         "Chưa thấy khay khít": "Chua thay khay khit", "Chưa thấy khay rộng": "Chua thay khay rong",
+         "Không còn vật nào ngoài khay": "Khong con vat nao ngoai khay", "Chưa có vật nào gắp được": "Chua co vat nao gap duoc"}
 CLASS_COLORS = {"tru_tron": (235, 120, 30), "tru_vuong": (30, 150, 255), "luc_giac": (60, 200, 60),
                 "tam_giac": (200, 60, 200), "cau": (230, 210, 40), None: (60, 60, 230)}
 
@@ -61,7 +68,9 @@ def render(frame, objs, tray=None, marks=(), trays=None):
 def draw_tray(out, tray):
     if tray is not None:
         name = {"khit": "khay khit", "rong": "khay rong"}.get(tray["type"], "khay (chua day o)")
-        if tray.get("auto"):
+        if tray.get("model"):
+            name = KIND_PLAIN[tray["kind"]] + (" (bi che)" if tray["covered"] else "") + ("" if tray["sure"] else " (chua ro chieu)")
+        elif tray.get("auto"):
             n = tray.get("count", 0)
             name = f"khay {tray.get('index', '')}: " + ("trong" if n == 0 else f"{n} vat")
             if not tray.get("confirmed"):
@@ -93,6 +102,53 @@ def draw_tray(out, tray):
             cv2.circle(out, c, 7, CYAN, 2, cv2.LINE_AA)
             cv2.drawMarker(out, c, CYAN, cv2.MARKER_CROSS, 10, 1)
             text(out, SHORT[shape], (c[0] - 30, c[1] + 26), CYAN, 0.5)
+
+
+def cross(out, p, color, r=16):
+    c = (int(round(p[0])), int(round(p[1])))
+    cv2.drawMarker(out, c, (0, 0, 0), cv2.MARKER_CROSS, 2 * r + 4, 5, cv2.LINE_AA)
+    cv2.drawMarker(out, c, color, cv2.MARKER_CROSS, 2 * r, 2, cv2.LINE_AA)
+    return c
+
+
+def draw_aim(out, cam, t):
+    if not t.aim.axis or not cam.ready:
+        return out
+    c = tuple(int(v) for v in ipts(cam.project(cam.world([t.aim.axis]), AXIS_Z))[0])
+    if t.goal:
+        g = tuple(int(v) for v in ipts(cam.project(cam.world([t.goal["mm"]]), t.goal["z"]))[0])
+        cv2.line(out, c, g, MAGENTA, 2, cv2.LINE_AA)
+        v = t.aim.look(t.goal["mm"])
+        if v:
+            text(out, f"de {v['us']} us", (c[0] + 14, c[1] - 14), MAGENTA, 0.8)
+    cv2.circle(out, c, 9, MAGENTA, 2, cv2.LINE_AA)
+    cv2.drawMarker(out, c, MAGENTA, cv2.MARKER_CROSS, 18, 2)
+    return out
+
+
+def draw_plan(out, d, trays=()):
+    if not d or not d.get("pick") or not d.get("place"):
+        if d and d.get("msg"):
+            text(out, PLAIN.get(d["msg"], ""), PLAN_AT, YELLOW, 1.0)
+        return out
+    a, b = np.array(d["pick"]["px"]), np.array(d["place"]["px"])
+    color = GREEN if d["ready"] else YELLOW
+    for t in trays:
+        if t.get("kind") == d["place"]["tray"]:
+            k = list(t["slots"]).index(d["place"]["slot"])
+            cv2.polylines(out, [ipts(t["slot_polys"][k])], True, color, 3, cv2.LINE_AA)
+    v = b - a
+    n = float(np.linalg.norm(v))
+    if n > 60:
+        u = v / n
+        p, q = tuple(int(x) for x in a + u * 24), tuple(int(x) for x in b - u * 22)
+        cv2.arrowedLine(out, p, q, (0, 0, 0), 7, cv2.LINE_AA, 0, 0.05)
+        cv2.arrowedLine(out, p, q, color, 3, cv2.LINE_AA, 0, 0.05)
+    cross(out, a, RED)
+    cross(out, b, RED)
+    text(out, f"GAP {SHORT[d['pick']['shape']]} -> O {SHORT[d['place']['slot']]} ({KIND_PLAIN[d['place']['tray']]})"
+         + ("" if d["ready"] else "  cho dung yen"), PLAN_AT, color, 1.0)
+    return out
 
 
 def draw_objects(out, objs, marks=()):

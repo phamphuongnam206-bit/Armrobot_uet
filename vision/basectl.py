@@ -9,6 +9,7 @@ from arm import Arm, ArmError
 DEADBAND = 1.5
 SEND_S = 0.25
 BOOT_S = 2.0
+STUCK = "ESP32 không nhận lệnh quay. Đang dừng khẩn cấp thì bấm Tiếp tục trên web ESP32, đang phát lại thì chờ xong."
 MAGENTA = (255, 0, 255)
 
 
@@ -37,6 +38,10 @@ class BaseFollow:
         self.t_sent = 0.0
         self.want = None
         self.tid = None
+        self.joint = None
+        self.us = None
+        self.lim_us = None
+        self.fine = True
 
     def drop(self, e):
         self.err = str(e)
@@ -48,10 +53,12 @@ class BaseFollow:
         self.link = None
 
     def refresh(self):
-        a = self.link.angles()
-        if 0 in a:
-            self.now, lo, hi = a[0]
-            self.lim = (lo, hi)
+        j = self.link.status().get(0)
+        if j is None:
+            raise ArmError("ESP32 khong tra loi lenh ?")
+        self.joint = j
+        self.now, self.lim = j["deg"], (j["lo"], j["hi"])
+        self.us, self.lim_us, self.fine = j["us"], (j["lo_us"], j["hi_us"]), j["fine"]
 
     def ensure(self):
         if self.link is None:
@@ -89,8 +96,37 @@ class BaseFollow:
             except ArmError as e:
                 self.drop(e)
                 return False
-            self.sent, self.t_sent, self.now = a, now, a
+            self.sent, self.t_sent, self.now, self.us = a, now, a, None
             return True
+
+    def where(self):
+        return None if self.current() is None else self.us
+
+    def order(self, us):
+        j = self.joint
+        if j["fine"]:
+            return f"u0 {round(us)}", round(us)
+        deg = round((us - j["us0"]) / j["per_deg"])
+        return f"s0 {deg}", j["us0"] + j["per_deg"] * deg
+
+    def turn(self, us):
+        with self.lock:
+            if not self.ensure():
+                return False
+            try:
+                cmd, to = self.order(min(max(us, self.lim_us[0]), self.lim_us[1]))
+                self.link.send(cmd)
+                self.refresh()
+            except ArmError as e:
+                self.drop(e)
+                return False
+            self.err = None if abs(self.us - to) < 1.5 else STUCK
+            return self.err is None
+
+    def nudge(self, d):
+        if self.where() is None:
+            return False
+        return self.turn(self.us + (d if self.fine else math.copysign(max(abs(d), abs(self.joint["per_deg"])), d)))
 
     def step(self, objs, cfg, now=None):
         now = time.monotonic() if now is None else now

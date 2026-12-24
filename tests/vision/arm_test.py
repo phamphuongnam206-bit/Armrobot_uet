@@ -35,6 +35,7 @@ class Fake:
         self.name = os.ttyname(self.slave)
         self.got = []
         self.mute = set()
+        self.fine = True
         threading.Thread(target=self.run, daemon=True).start()
 
     def say(self, line):
@@ -61,7 +62,7 @@ class Fake:
             names = ["base", "shoulder", "elbow", "wrist_pitch", "wrist_roll", "gripper"]
             for i, nm in enumerate(names):
                 self.say(f"  s{i} {nm:<12} PCA CH{i:<2} [10..180] xung 2930-400 us, v=90 a=300, lenh={95 + i}, "
-                         f"xung tho=0, home=90, park=90")
+                         f"xung tho=0, home=90, park=90" + (f", us={1590 + i} [400..2789]" if self.fine else ""))
             return
         if not m:
             return
@@ -153,12 +154,17 @@ check(ids == sorted(set(ids)) and ids[0] == 1, f"so hieu: {ids}")
 print(f"   {len(ids)} lenh, so hieu {ids[0]}..{ids[-1]} khong trung")
 
 print("4b) Doc goc va gui lenh tho")
-a = arm.angles()
-check(a.get(0) == (95, 10, 180) and len(a) == 6, f"doc goc sai: {a}")
+a = arm.status()
+check(len(a) == 6 and a[0] == {"deg": 95, "lo": 10, "hi": 180, "us": 1590, "lo_us": 400, "hi_us": 2789, "us0": 2930,
+                               "per_deg": -2530 / 180, "fine": True}, f"doc goc sai: {a}")
+fake.fine = False
+b = arm.status()[0]
+check(not b["fine"] and abs(b["us"] - (2930 - 95 * 2530 / 180)) < 0.01 and abs(b["lo_us"] - 400) < 0.01
+      and abs(b["hi_us"] - 2789.4) < 0.1, f"firmware cu: {b}")
 arm.send("s0 120")
 time.sleep(0.1)
 check(fake.got[-1] == "s0 120", f"gui lenh tho sai: {fake.got[-1]}")
-print(f"   goc de {a.get(0)}, gui tho 's0 120' toi ESP32")
+print(f"   de o {a[0]['us']} us ({a[0]['deg']} do), firmware cu tinh ra {b['us']:.0f} us, gui tho 's0 120' toi ESP32")
 
 print("5) Mat ket noi")
 arm.close()

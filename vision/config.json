@@ -7,7 +7,7 @@
   "tray_min_area": 15000,
   "sphere_min_px": 70,
   "tray_type": "auto",
-  "seg_mode": "bg",
+  "seg_mode": "model",
   "bg_thr": 10.0,
   "shadow": 0.7,
   "bg_adapt": true,
@@ -25,6 +25,6 @@
     "y": 582.1,
     "angle": 44
   },
-  "base_follow": true,
+  "base_follow": false,
   "base_flip": false
 }
