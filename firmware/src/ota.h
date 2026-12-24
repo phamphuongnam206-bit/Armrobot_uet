@@ -29,5 +29,11 @@ inline int auth(const char* pw, uint32_t now, char* msg, size_t n) {
   return 200;
 }
 
-inline bool isImage(const uint8_t* data, size_t len) { return len > 0 && data[0] == 0xE9; }
+enum Img { IMG_OK, IMG_BAD, IMG_CHIP };
+
+inline Img image(const uint8_t* data, size_t len, uint16_t chip) {
+  if (len == 0 || data[0] != 0xE9) return IMG_BAD;
+  if (len >= 14 && (uint16_t)(data[12] | data[13] << 8) != chip) return IMG_CHIP;
+  return IMG_OK;
+}
 }

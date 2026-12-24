@@ -195,7 +195,7 @@ int main() {
   }
   CHECK(warm == 0 && okp && Wire.dev.chWrites.size() == 6, "cold boot ghi home + bu");
   printf("   bu tai home: vai %.2f, khuyu %.2f, co tay %.2f, kep %.2f do\n", comp::off[1], comp::off[2], comp::off[3], comp::off[5]);
-  CHECK(fabsf(comp::off[5] - 1.0f) < 1e-3f, "kep o 75 do phai bu 1 do");
+  CHECK(fabsf(comp::off[5] - comp::linAt(5, PARK[5])) < 1e-3f && fabsf(comp::off[5] - 1.0f) < 0.01f, "kep o 75 do phai bu 1 do");
 
   printf(fail ? "\nKET QUA: %d LOI\n" : "\nKET QUA: TAT CA DAT\n", fail);
   return fail != 0;

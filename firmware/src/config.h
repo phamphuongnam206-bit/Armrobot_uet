@@ -4,9 +4,9 @@
 struct ServoConfig {
   const char* name;
   uint8_t pcaCh;
-  uint8_t minAngle;
-  uint8_t maxAngle;
-  uint8_t homeAngle;
+  float minAngle;
+  float maxAngle;
+  float homeAngle;
   uint16_t minPulseUs;
   uint16_t maxPulseUs;
   float maxVel;
@@ -16,13 +16,23 @@ struct ServoConfig {
 constexpr uint8_t NUM_SERVOS = 6;
 enum { CH_BASE = 0, CH_SHOULDER, CH_ELBOW, CH_WPITCH, CH_WROLL, CH_GRIPPER };
 
+constexpr float usToDeg(float us, float us0, float us180) { return (us - us0) * 180.0f / (us180 - us0); }
+constexpr float usPerDeg(float us0, float us180) { return (us180 > us0 ? us180 - us0 : us0 - us180) / 180.0f; }
+
+constexpr ServoConfig byPulse(const char* name, uint8_t ch, float loUs, float hiUs, float homeUs, float us0, float us180,
+                              float usPerS, float usPerS2) {
+  return {name, ch, usToDeg(us180 > us0 ? loUs : hiUs, us0, us180), usToDeg(us180 > us0 ? hiUs : loUs, us0, us180),
+          usToDeg(homeUs, us0, us180), (uint16_t)us0, (uint16_t)us180, usPerS / usPerDeg(us0, us180),
+          usPerS2 / usPerDeg(us0, us180)};
+}
+
 constexpr ServoConfig SERVO_DEFAULTS[NUM_SERVOS] = {
-  {"base",           0,  10, 180,   90, 2930,  400,  90, 300},
-  {"shoulder",       1,   0,  90,   90,  550, 2910,  60, 200},
-  {"elbow",          2,   0, 124,   90,  400, 2600,  80, 300},
-  {"wrist_pitch",    3,  10, 170,   90,  500, 2400, 120, 600},
-  {"wrist_roll",     5,   0, 180,   90,  500, 2400, 150, 800},
-  {"gripper",        4,  30, 120,   75,  500, 2400, 150, 800},
+  byPulse("base",        0, 400, 2789, 1665, 2930,  400, 1265,  4217),
+  byPulse("shoulder",    1, 550, 1730, 1730,  550, 2910,  787,  2622),
+  byPulse("elbow",       2, 400, 1900, 1498,  400, 2595,  976,  3658),
+  byPulse("wrist_pitch", 3, 606, 2294, 1450,  500, 2400, 1267,  6333),
+  byPulse("wrist_roll",  4, 400, 2800, 1700,  500, 2900, 2000, 10667),
+  byPulse("gripper",     5, 817, 1767, 1292,  500, 2400, 1583,  8444),
 };
 
 static ServoConfig SERVOS[NUM_SERVOS] = {
@@ -30,15 +40,28 @@ static ServoConfig SERVOS[NUM_SERVOS] = {
   SERVO_DEFAULTS[3], SERVO_DEFAULTS[4], SERVO_DEFAULTS[5],
 };
 
-constexpr uint8_t PARK_DEFAULTS[NUM_SERVOS] = {90, 72, 34, 90, 90, 75};
-static uint8_t PARK[NUM_SERVOS] = {
-  PARK_DEFAULTS[0], PARK_DEFAULTS[1], PARK_DEFAULTS[2],
-  PARK_DEFAULTS[3], PARK_DEFAULTS[4], PARK_DEFAULTS[5],
+constexpr uint16_t PARK_US[NUM_SERVOS] = {1665, 1500, 820, 1450, 1700, 1292};
+constexpr float parkDefault(uint8_t i) {
+  return usToDeg(PARK_US[i], SERVO_DEFAULTS[i].minPulseUs, SERVO_DEFAULTS[i].maxPulseUs);
+}
+static float PARK[NUM_SERVOS] = {
+  parkDefault(0), parkDefault(1), parkDefault(2), parkDefault(3), parkDefault(4), parkDefault(5),
 };
 
+inline float usAt(uint8_t i, float angle) {
+  return SERVOS[i].minPulseUs + ((float)SERVOS[i].maxPulseUs - SERVOS[i].minPulseUs) * angle / 180.0f;
+}
+inline float degAt(uint8_t i, float us) { return usToDeg(us, SERVOS[i].minPulseUs, SERVOS[i].maxPulseUs); }
+inline float usRate(uint8_t i) { return usPerDeg(SERVOS[i].minPulseUs, SERVOS[i].maxPulseUs); }
+
 constexpr uint8_t  PCA_ADDR     = 0x40;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+constexpr uint8_t  I2C_SDA_PIN  = 8;
+constexpr uint8_t  I2C_SCL_PIN  = 9;
+#else
 constexpr uint8_t  I2C_SDA_PIN  = 21;
 constexpr uint8_t  I2C_SCL_PIN  = 22;
+#endif
 constexpr uint32_t I2C_FREQ_HZ  = 100000;
 constexpr float    PCA_OSC_HZ   = 25000000.0f;
 
@@ -49,17 +72,30 @@ constexpr uint32_t SERVO_FREQ_HZ = 50;
 constexpr float    RAW_MIN_US = 400.0f;
 constexpr float    RAW_MAX_US = 2800.0f;
 constexpr float    CAL_PULSE_MAX_US = 3000.0f;
-constexpr uint8_t  CAL_REV          = 3;
+constexpr uint8_t  CAL_REV          = 4;
 constexpr uint16_t MOTION_TICK_MS = 20;
+constexpr uint8_t  OUT_TICK_MS    = 5;
+constexpr uint8_t  OUT_CATCHUP_MS = 100;
+constexpr uint8_t  SMOOTH_MS      = 160;
+constexpr uint8_t  SMOOTH_TICKS   = SMOOTH_MS / OUT_TICK_MS;
+constexpr uint8_t  PULSE_SLOT_MS  = 22;
+constexpr uint16_t BASE_SETTLE_MS = 800;
+constexpr uint16_t BASE_HALF_MS   = 160;
+constexpr uint16_t BASE_QUARTER_MS = 480;
+constexpr uint8_t  BASE_NEAR_DEG  = 6;
+constexpr uint8_t  BASE_EDGE_DEG  = 20;
+constexpr uint8_t  CALM_DEFAULT   = 1;
 constexpr uint16_t STATE_PUSH_MS = 30;
 
-constexpr int   JOG_DEG = 2;
+constexpr int   JOG_US = 30;
+constexpr float JOG_LEAD_US = 100.0f;
 constexpr float JOG_MM  = 5.0f;
 constexpr int   JOG_TICK_MS = 40;
 
 constexpr uint8_t SPEED_MIN_PCT = 10;
 constexpr float   FLOOR_Z_MM    = 10.0f;
-constexpr uint16_t FLOOR_SIM_TICKS = 3000;
+constexpr uint8_t FLOOR_GUARD   = 0;
+constexpr uint16_t FLOOR_SIM_TICKS = 12000;
 
 constexpr const char* AP_SSID = "RobotArm";
 constexpr const char* AP_PASS = "12345678";
@@ -85,7 +121,7 @@ constexpr float MASS_HAND_G      = 60.0f;
 constexpr float HAND_COM_MM      = 45.0f;
 
 constexpr float SHOULDER_ZERO = 0.0f,  SHOULDER_DIR = 1.0f;
-constexpr float ELBOW_ZERO    = 124.4f, ELBOW_DIR    = 1.0f;
+constexpr float ELBOW_ZERO    = 123.0f, ELBOW_DIR    = 1.0f;
 constexpr float WPITCH_ZERO   = 90.0f, WPITCH_DIR   = 1.0f;
 constexpr float BASE_ZERO     = 90.0f, BASE_DIR     = -1.0f;
 constexpr float WROLL_ZERO    = 90.0f, WROLL_DIR    = 1.0f;

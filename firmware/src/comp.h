@@ -46,7 +46,7 @@ inline float target(uint8_t i, const float* q, const float* g) {
 }
 
 inline float out(uint8_t i, float pos) {
-  return constrain(pos + off[i], (float)SERVOS[i].minAngle, (float)SERVOS[i].maxAngle);
+  return constrain(pos + off[i], SERVOS[i].minAngle, SERVOS[i].maxAngle);
 }
 
 inline void update(const float* q, const float* vel, float dt, bool* changed) {
@@ -70,11 +70,11 @@ inline void init(const float* q) {
 
 inline uint8_t servoStartup(float* q) {
   float raw[NUM_SERVOS];
-  bool held[NUM_SERVOS];
+  bool held[NUM_SERVOS], rested[NUM_SERVOS];
   uint8_t warm = 0;
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     side[i] = 0;
-    held[i] = servoRead(i, raw[i]);
+    held[i] = servoRead(i, raw[i], &rested[i]);
     q[i] = held[i] ? raw[i] : PARK[i];
     warm += held[i];
   }
@@ -87,7 +87,7 @@ inline uint8_t servoStartup(float* q) {
   init(q);
   for (uint8_t k = 0; k < NUM_SERVOS && pca::ok; k++) {
     uint8_t i = ATTACH_ORDER[k];
-    if (held[i]) continue;
+    if (held[i] && !rested[i]) continue;
     servoWrite(i, out(i, q[i]));
     delay(ATTACH_DELAY_MS);
   }

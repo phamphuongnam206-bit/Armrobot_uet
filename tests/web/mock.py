@@ -12,16 +12,20 @@ if os.environ.get('THROTTLE'):
 PAGE = (html[:-len('</body></html>')] + test_js + '\n</body></html>').encode()
 cfg_src = (ROOT / 'docs/web_preview.html').read_text(encoding='utf-8')
 CFG = json.loads(re.search(r'const SIM_CFG=(\{.*?\});\n', cfg_src).group(1))
-CFG.update(fw=982885, otaMax=1310720, otaTries=5, build='A')
+CFG.update(fw=982885, otaMax=1310720, otaTries=5, build='A', chip=9)
 OTA_PASS, OTA_MAX_TRIES, OTA_LOCK_S = '2712', 5, 60
 
 T0 = time.time()
 L = threading.Lock()
 S = dict(clients=[], rx=[], silent_until=0.0, down_until=0.0, ota_busy=False, moving=False,
-         fails=0, locked=False, lock_until=0.0, got=None, conns=0, refused=0, msg='')
+         be=1, fails=0, locked=False, lock_until=0.0, got=None, conns=0, refused=0, msg='')
 done = threading.Event()
 result = []
 pose = [90, 90, 90, 90, 90, 75]
+
+def us_of(i, a):
+    s = CFG['servos'][i]
+    return round(s['pmin'] + (s['pmax'] - s['pmin']) * a / 180)
 
 def ms(): return round((time.time() - T0) * 1000)
 
@@ -48,8 +52,9 @@ def ota_check(pw):
 
 def state_json():
     m, S['msg'] = S['msg'], ''
-    return json.dumps(dict(a=pose, t=pose, rec=0, play=0, estop=0, pca=1, n=0, pi=0, ps=0, spd=100, cd=0,
-                           co=[0] * 6, park=0, ota=1 if S['ota_busy'] else 0, r=0, z=290, msg=m))
+    us = [us_of(i, a) for i, a in enumerate(pose)]
+    return json.dumps(dict(u=us, ut=us, a=pose, t=pose, rec=0, play=0, estop=0, pca=1, n=0, pi=0, ps=0, spd=100, cd=0,
+                           be=S['be'], co=[0] * 6, park=0, ota=1 if S['ota_busy'] else 0, r=0, z=290, msg=m))
 
 def link_json():
     with L: cl = list(S['clients'])
@@ -162,6 +167,7 @@ def handle(conn, addr):
             def st(n=int(q['n'][0]), dt=int(q['ms'][0]) / 1000):
                 for _ in range(n): broadcast(state_json()); time.sleep(dt)
             threading.Thread(target=st, daemon=True).start(); return respond(conn, 200, 'ok')
+        if p == '/mock/be': S['be'] = int(q['v'][0]); broadcast(state_json()); return respond(conn, 200, 'ok')
         if p == '/mock/moving': S['moving'] = q['v'][0] == '1'; return respond(conn, 200, 'ok')
         if p == '/mock/rx':
             with L: return respond(conn, 200, json.dumps(dict(now=ms(), rx=S['rx'], conns=S['conns'], refused=S['refused'], got=S['got'])), 'application/json')

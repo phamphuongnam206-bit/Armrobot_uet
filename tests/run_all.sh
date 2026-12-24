@@ -13,8 +13,9 @@ show() {
 
 if [[ $what == all || $what == host ]]; then
   echo "== Test C++ tren Mac (firmware/src)"
-  for t in pca_test motion_test kin_test comp_test floor_test ota_test go_test; do
-    if clang++ -std=gnu++11 -O2 -w -I$HERE/host/stub -I$ROOT/firmware/src $HERE/host/$t.cpp -o $OUT/$t 2>$OUT/$t.err; then
+  for t in pca_test motion_test smooth_test kin_test comp_test floor_test ota_test go_test idle_test main_test; do
+    fw=(); [[ $t == main_test ]] && fw=(-I$HERE/host/fw)
+    if clang++ -std=gnu++11 -O2 -w $fw -I$HERE/host/stub -I$ROOT/firmware/src $HERE/host/$t.cpp -o $OUT/$t 2>$OUT/$t.err; then
       show $t "$($OUT/$t | grep 'KET QUA' | tail -1)"
     else
       show $t "LOI BIEN DICH (xem tests/.out/$t.err)"
@@ -52,7 +53,7 @@ if [[ $what == all || $what == web ]]; then
   else
     echo "== Test trang web (Edge chay ngam)"
     python3 $ROOT/firmware/tools/make_preview.py >/dev/null
-    for spec in "harness 1" "feat 2" "comp 3" "newfeat 3"; do
+    for spec in "harness 1" "feat 2" "comp 3" "newfeat 3" "pulse 2"; do
       set -- ${=spec}
       rm -rf $OUT/prof_$1
       for k in {1..$2}; do

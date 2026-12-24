@@ -8,6 +8,7 @@
 #include "config.h"
 #include "pca9685.h"
 #include "motion.h"
+#include "idle.h"
 #include "kinematics.h"
 #include "comp.h"
 #include "settings.h"
@@ -17,12 +18,15 @@
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
 
-int targetAngle[NUM_SERVOS];
+float targetAngle[NUM_SERVOS];
 float rawUs[NUM_SERVOS] = {0};
+bool rawRest = false;
+idle::Gate baseGate;
 int testCh = -1;
 bool estopped = false;
 
-struct Frame { uint8_t a[NUM_SERVOS]; uint16_t dtMs; };
+struct Frame { uint16_t us[NUM_SERVOS]; uint16_t dtMs; };
+struct DegFrame { uint8_t a[NUM_SERVOS]; uint16_t dtMs; };
 constexpr int MAX_FRAMES = 3000;
 constexpr uint16_t MIN_FRAME_GAP_MS = 50;
 Frame frames[MAX_FRAMES];
@@ -57,10 +61,11 @@ String lastMsg = "";
 struct Cmd { char s[CMD_LEN]; };
 QueueHandle_t cmdQueue;
 
-int clampAngle(uint8_t ch, int a) { return constrain(a, (int)SERVOS[ch].minAngle, (int)SERVOS[ch].maxAngle); }
+float clampAngle(uint8_t ch, float a) { return constrain(a, SERVOS[ch].minAngle, SERVOS[ch].maxAngle); }
 
 uint32_t cmdId = 0;
 uint32_t pendId = 0;
+bool autoMove = false;
 
 void reply(uint32_t id, const char* st, String msg = "") {
   if (!id) return;
@@ -94,30 +99,34 @@ void notify(String m) {
   lastMsg = m; Serial.println("> " + m); stateDirty = true;
 }
 
+void putFrame(Frame& f) {
+  for (uint8_t i = 0; i < NUM_SERVOS; i++) f.us[i] = lroundf(usAt(i, targetAngle[i]));
+}
+
 void recordFrame() {
   if (!recording) return;
   uint32_t now = millis();
 
   if (frameCount > 0 && now - lastRecMs < MIN_FRAME_GAP_MS) {
-    for (uint8_t i = 0; i < NUM_SERVOS; i++) frames[frameCount - 1].a[i] = targetAngle[i];
+    putFrame(frames[frameCount - 1]);
     return;
   }
   if (frameCount >= MAX_FRAMES) { recording = false; notify("Day bo nho lo trinh, da dung luu"); return; }
   Frame& f = frames[frameCount++];
-  for (uint8_t i = 0; i < NUM_SERVOS; i++) f.a[i] = targetAngle[i];
+  putFrame(f);
   f.dtMs = frameCount == 1 ? 0 : (uint16_t)lroundf(min<uint32_t>(now - lastRecMs, 60000) * motion::scale);
   lastRecMs = now;
 }
 
-bool setTargets(const int* a) {
-  int t[NUM_SERVOS];
+bool setTargets(const float* a) {
+  float t[NUM_SERVOS];
   bool changed = false;
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     t[i] = clampAngle(i, a[i]);
     if (t[i] != targetAngle[i]) changed = true;
   }
   if (!changed) return true;
-  if (!kin::floorOk(t, MOTION_TICK_MS / 1000.0f)) { notify("Chan: dau kep xuong thap hon gioi han mat ban"); return false; }
+  if ((kin::guard || autoMove) && !kin::floorOk(t, OUT_TICK_MS / 1000.0f)) { notify("Chan: dau kep xuong thap hon gioi han mat ban"); return false; }
   memcpy(targetAngle, t, sizeof(t));
   motion::plan(targetAngle);
   stateDirty = true;
@@ -125,16 +134,19 @@ bool setTargets(const int* a) {
   return true;
 }
 
-void setTarget(uint8_t ch, int a) {
-  int t[NUM_SERVOS];
+void setTarget(uint8_t ch, float a) {
+  float t[NUM_SERVOS];
   memcpy(t, targetAngle, sizeof(t));
   t[ch] = a;
   setTargets(t);
 }
 
-void writeOut(uint8_t i) {
-  if (rawUs[i] > 0.0f) { pca::pulseUs(SERVOS[i].pcaCh, rawUs[i]); return; }
-  servoWrite(i, comp::out(i, motion::ax[i].pos));
+float outUs(uint8_t i) { return rawUs[i] > 0.0f ? rawUs[i] : angleToUs(i, comp::out(i, motion::out(i))); }
+
+void writeOut(uint8_t i, uint32_t holdMs = BASE_SETTLE_MS) {
+  bool base = i == CH_BASE;
+  if (base) idle::wake(baseGate, millis(), holdMs);
+  pca::pulseUs(SERVOS[i].pcaCh, outUs(i), !base || baseGate.live);
 }
 
 void writeAll() {
@@ -143,17 +155,15 @@ void writeAll() {
 
 void holdHere() {
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
-    targetAngle[i] = clampAngle(i, motion::angle(i));
+    targetAngle[i] = clampAngle(i, motion::out(i));
     motion::reset(i, targetAngle[i]);
   }
 }
 
 void releaseRaw(uint8_t i) {
   if (rawUs[i] <= 0.0f) return;
-  const ServoConfig& c = SERVOS[i];
-  float a = (rawUs[i] - c.minPulseUs) * 180.0f / (c.maxPulseUs - c.minPulseUs);
+  targetAngle[i] = clampAngle(i, degAt(i, rawUs[i]));
   rawUs[i] = 0.0f;
-  targetAngle[i] = clampAngle(i, lroundf(constrain(a, 0.0f, 180.0f)));
   motion::reset(i, targetAngle[i]);
   if (!estopped) writeOut(i);
   stateDirty = true;
@@ -166,15 +176,15 @@ void detachAll() { for (uint8_t i = 0; i < NUM_SERVOS; i++) pca::off(SERVOS[i].p
 void stopPlayback() {
   playing = false;
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
-    targetAngle[i] = motion::stopPoint(i, MOTION_TICK_MS / 1000.0f);
+    targetAngle[i] = motion::stopPoint(i, OUT_TICK_MS / 1000.0f);
     motion::release(i);
   }
 }
 
 bool setPlayTargets(const Frame& f) {
-  int t[NUM_SERVOS];
-  for (uint8_t i = 0; i < NUM_SERVOS; i++) t[i] = clampAngle(i, f.a[i]);
-  if (!kin::floorOk(t, MOTION_TICK_MS / 1000.0f)) { stopPlayback(); notify("Lo trinh cham gioi han mat ban - da dung phat"); return false; }
+  float t[NUM_SERVOS];
+  for (uint8_t i = 0; i < NUM_SERVOS; i++) t[i] = clampAngle(i, degAt(i, f.us[i]));
+  if (kin::guard && !kin::floorOk(t, OUT_TICK_MS / 1000.0f)) { stopPlayback(); notify("Lo trinh cham gioi han mat ban - da dung phat"); return false; }
   memcpy(targetAngle, t, sizeof(t));
   motion::plan(targetAngle);
   stateDirty = true;
@@ -193,6 +203,15 @@ void setSpeed(int pct) {
 void applyLimits() {
   for (uint8_t i = 0; i < NUM_SERVOS; i++) targetAngle[i] = clampAngle(i, targetAngle[i]);
   motion::plan(targetAngle);
+}
+
+bool remap(uint8_t i, float a, float b) {
+  float at = usAt(i, motion::out(i)), goal = usAt(i, targetAngle[i]);
+  if (!cal::remap(i, a, b)) return false;
+  motion::reset(i, degAt(i, at));
+  targetAngle[i] = clampAngle(i, degAt(i, goal));
+  motion::plan(targetAngle);
+  return true;
 }
 
 void handleCal(const String& line) {
@@ -222,22 +241,27 @@ void handleCal(const String& line) {
     if (k == "osc" && n >= 2) { ok = cal::setOsc(a); if (ok && !estopped) writeAll(); }
     else if (k == "kin" && n == 4) ok = cal::setKin((int)a, b, c);
     else if (k == "floor" && n >= 2) ok = cal::setFloor(a);
+    else if (k == "guard" && n >= 2) ok = cal::setGuard(a);
+    else if (k == "calm" && n >= 2) ok = idle::setMode(a);
     else if (k == "comp" && n >= 2) ok = comp::setOn(a);
     else if (k == "sag" && n >= 3) ok = comp::setSag((int)a, b);
-  } else if (line.startsWith("cal ")) {
-    int n = sscanf(line.c_str() + 4, "%d %7s %f %f", &i, key, &a, &b);
+  } else if (line.startsWith("cal ") || line.startsWith("calu ")) {
+    bool us = line[3] == 'u';
+    int n = sscanf(line.c_str() + (us ? 5 : 4), "%d %7s %f %f", &i, key, &a, &b);
     if (!kin::finite({a, b})) n = 0;
     String k = key;
     if (n >= 3 && i >= 0 && i < NUM_SERVOS) {
-      if (k == "pul" && n == 4) { ok = cal::setPulse(i, a, b); if (ok && !estopped) writeOut(i); }
-      else if (k == "lim" && n == 4) { ok = cal::setLimits(i, a, b); if (ok) applyLimits(); }
+      if (k == "pul" && n == 4 && us) ok = remap(i, a, b);
+      else if (k == "pul" && n == 4) { ok = cal::setPulse(i, a, b); if (ok && !estopped) writeOut(i); }
+      else if (k == "lim" && n == 4) { ok = us ? cal::setRangeUs(i, a, b) : cal::setLimits(i, a, b); if (ok) applyLimits(); }
       else if (k == "home" || k == "park") {
         bool home = k == "home";
+        if (us) a = degAt(i, a);
         if (a >= SERVOS[i].minAngle && a <= SERVOS[i].maxAngle) {
           float pose[NUM_SERVOS];
           for (uint8_t j = 0; j < NUM_SERVOS; j++) pose[j] = home ? SERVOS[j].homeAngle : PARK[j];
-          pose[i] = lroundf(a);
-          if (!kin::poseOk(pose[CH_SHOULDER], pose[CH_ELBOW], pose[CH_WPITCH])) {
+          pose[i] = a;
+          if (kin::guard && !kin::poseOk(pose[CH_SHOULDER], pose[CH_ELBOW], pose[CH_WPITCH])) {
             notify(home ? "Tu the mac dinh nay lam dau kep thap hon mat ban" : "Tu the park nay lam dau kep thap hon mat ban");
             cfgDirty = true; stateDirty = true;
             return;
@@ -245,8 +269,8 @@ void handleCal(const String& line) {
         }
         ok = home ? cal::setHome(i, a) : cal::setPark(i, a);
       }
-      else if (k == "vel") { ok = cal::setVel(i, a); if (ok) motion::plan(targetAngle); }
-      else if (k == "acc") { ok = cal::setAcc(i, a); if (ok) motion::plan(targetAngle); }
+      else if (k == "vel") { ok = cal::setVel(i, us ? a / usRate(i) : a); if (ok) motion::plan(targetAngle); }
+      else if (k == "acc") { ok = cal::setAcc(i, us ? a / usRate(i) : a); if (ok) motion::plan(targetAngle); }
       else if (k == "lin" && n == 4) ok = comp::setLin(i, a, b);
       else if (k == "gap") ok = comp::setGap(i, a);
     }
@@ -254,6 +278,12 @@ void handleCal(const String& line) {
   if (ok) calDirty = true;
   else notify("Gia tri hieu chinh khong hop le: " + line);
   cfgDirty = true; stateDirty = true;
+}
+
+float jogTo(uint8_t ch, float from, float dUs) {
+  float us = lroundf(usAt(ch, from)), pos = usAt(ch, motion::ax[ch].pos), lead = fmaxf(fabsf(dUs), JOG_LEAD_US);
+  float to = dUs > 0.0f ? fmaxf(us, fminf(us + dUs, lroundf(pos + lead))) : fminf(us, fmaxf(us + dUs, lroundf(pos - lead)));
+  return degAt(ch, to);
 }
 
 void reject(const String& m) {
@@ -276,8 +306,9 @@ void handleCommand(String line, bool web = false) {
                    line == "estop" || line == "resume";
     if (!tracked) { reject("Lenh nay chua dung duoc so hieu: " + line); return; }
   }
+  autoMove = cmdId || line.startsWith("go ");
   if (otaBusy && line != "estop") { reject("Dang nap firmware - tam khoa dieu khien"); return; }
-  int ch, val; float dr, dz;
+  int ch, val; float dr, dz, a;
   char c0 = line[0];
   float d[6];
 
@@ -336,8 +367,13 @@ void handleCommand(String line, bool web = false) {
     if (!(us >= RAW_MIN_US && us <= RAW_MAX_US)) { notify("Xung phai trong " + String((int)RAW_MIN_US) + "-" + String((int)RAW_MAX_US) + " us"); return; }
     parking = false;
     rawUs[ch] = us;
-    writeOut(ch);
+    if (ch == CH_BASE) rawRest = false;
+    writeOut(ch, 0);
     stateDirty = true;
+    return;
+  }
+  if (line == "pn 0") {
+    if (rawUs[CH_BASE] > 0.0f) { rawRest = true; idle::wake(baseGate, millis(), 0); }
     return;
   }
   if (line.startsWith("cal")) {
@@ -346,30 +382,30 @@ void handleCommand(String line, bool web = false) {
     return;
   }
 
-  bool isMove = c0 == 's' || c0 == 'j' || line.startsWith("ik") || line.startsWith("mv") || line == "home" ||
+  bool isMove = c0 == 's' || c0 == 'j' || c0 == 'u' || line.startsWith("ik") || line.startsWith("mu") || line == "home" ||
                 line == "park" || line == "play" || line.startsWith("go ") || line.startsWith("grip ");
   if (estopped && isMove) { reject("Dang dung khan cap - bam Tiep tuc truoc"); return; }
   if (playing && isMove && line != "home" && line != "park") { reply(cmdId, "err", "Dang phat lai"); return; }
   if (isMove) { parking = false; releaseAllRaw(); }
   if (isMove && cmdId == 0 && pendId) cancelPending("Bi thay boi dieu khien tay");
 
-  if (line.startsWith("mv") &&
+  if (line.startsWith("mu") &&
       sscanf(line.c_str() + 2, "%f %f %f %f %f %f", &d[0], &d[1], &d[2], &d[3], &d[4], &d[5]) == 6) {
-    if (!kin::finite({d[0], d[1], d[2], d[3], d[4], d[5]})) { notify("Lenh mv co gia tri sai: " + line); return; }
+    if (!kin::finite({d[0], d[1], d[2], d[3], d[4], d[5]})) { notify("Lenh mu co gia tri sai: " + line); return; }
 
-    int t[NUM_SERVOS], plain[NUM_SERVOS];
+    const uint8_t joint[4] = {CH_BASE, CH_WPITCH, CH_WROLL, CH_GRIPPER};
+    float t[NUM_SERVOS], plain[NUM_SERVOS];
     memcpy(t, targetAngle, sizeof(t));
     bool ik = d[4] != 0 || d[5] != 0;
     if (ik && !kin::ikStep(t, d[4], d[5], true)) { notify("Ngoai tam voi / vuot gioi han khop"); ik = false; }
     memcpy(plain, targetAngle, sizeof(plain));
-    for (int* p : {t, plain}) {
-      p[CH_BASE] += lroundf(d[0]); p[CH_WPITCH] += lroundf(d[1]);
-      p[CH_WROLL] += lroundf(d[2]); p[CH_GRIPPER] += lroundf(d[3]);
-    }
+    for (float* p : {t, plain})
+      for (uint8_t k = 0; k < 4; k++)
+        if (d[k] != 0.0f) p[joint[k]] = jogTo(joint[k], p[joint[k]], d[k]);
     if (!setTargets(t) && ik) setTargets(plain);
   } else if (line.startsWith("go ")) {
     kin::Goal g;
-    int t[NUM_SERVOS];
+    float t[NUM_SERVOS];
     float used = GO_PITCH;
     uint8_t e = kin::parseGoal(line.c_str() + 3, g) ? kin::goSolve(targetAngle, g, t, used) : (uint8_t)kin::IK_BAD;
     if (e == kin::IK_BAD) { reject("Lenh go sai: go x y z [goc kep|a] [xoay] (mm, do)"); return; }
@@ -384,28 +420,29 @@ void handleCommand(String line, bool web = false) {
       reject("Lenh grip sai: grip 0-100");
       return;
     }
-    int t[NUM_SERVOS];
+    float t[NUM_SERVOS];
     memcpy(t, targetAngle, sizeof(t));
     const ServoConfig& g = SERVOS[CH_GRIPPER];
-    t[CH_GRIPPER] = lroundf(g.minAngle + (g.maxAngle - g.minAngle) * pct / 100.0f);
+    t[CH_GRIPPER] = g.minAngle + (g.maxAngle - g.minAngle) * pct / 100.0f;
     if (!setTargets(t)) { reply(cmdId, "err", "Duong di cham mat ban"); return; }
     track(cmdId);
   } else if (line.startsWith("ik") && sscanf(line.c_str() + 2, "%f %f", &dr, &dz) == 2) {
-    int t[NUM_SERVOS];
+    float t[NUM_SERVOS];
     memcpy(t, targetAngle, sizeof(t));
     if (kin::ikStep(t, dr, dz, false)) setTargets(t); else notify("Ngoai tam voi / vuot gioi han khop");
-  } else if ((c0 == 's' || c0 == 'j') && sscanf(line.c_str() + 1, "%d %d", &ch, &val) == 2) {
+  } else if ((c0 == 's' || c0 == 'j' || c0 == 'u') && sscanf(line.c_str() + 1, "%d %f", &ch, &a) == 2) {
     if (ch < 0 || ch >= NUM_SERVOS) { notify("Kenh khong hop le"); return; }
-    setTarget(ch, c0 == 's' ? val : targetAngle[ch] + val);
+    if (!kin::finite({a})) { notify("Gia tri khong hop le: " + line); return; }
+    setTarget(ch, c0 == 'u' ? degAt(ch, a) : c0 == 's' ? a : targetAngle[ch] + a);
   } else if (line == "home") {
     if (playing) stopPlayback();
-    int h[NUM_SERVOS];
+    float h[NUM_SERVOS];
     for (uint8_t i = 0; i < NUM_SERVOS; i++) h[i] = SERVOS[i].homeAngle;
     if (setTargets(h)) { notify("Ve tu the mac dinh"); track(cmdId); }
     else reply(cmdId, "err", "Duong di cham mat ban");
   } else if (line == "park") {
     if (playing) stopPlayback();
-    int t[NUM_SERVOS];
+    float t[NUM_SERVOS];
     for (uint8_t i = 0; i < NUM_SERVOS; i++) t[i] = PARK[i];
     if (setTargets(t)) { parking = true; notify("Dang ve tu the park"); track(cmdId); }
     else reply(cmdId, "err", "Duong di cham mat ban");
@@ -432,17 +469,19 @@ void handleCommand(String line, bool web = false) {
     if (playing) { stopPlayback(); notify("Dung phat lai"); }
   } else if (line == "?") {
     for (uint8_t i = 0; i < NUM_SERVOS; i++)
-      Serial.printf("  s%u %-12s PCA CH%-2u [%u..%u] xung %u-%u us, v=%.0f a=%.0f, lenh=%d, xung tho=%.0f, home=%u, park=%u\n",
+      Serial.printf("  s%u %-12s PCA CH%-2u [%.0f..%.0f] xung %u-%u us, v=%.0f a=%.0f, lenh=%.0f, xung tho=%.0f, home=%.0f, park=%.0f, us=%ld [%ld..%ld]\n",
                     i, SERVOS[i].name, SERVOS[i].pcaCh, SERVOS[i].minAngle, SERVOS[i].maxAngle, SERVOS[i].minPulseUs,
                     SERVOS[i].maxPulseUs, SERVOS[i].maxVel, SERVOS[i].maxAcc, targetAngle[i], rawUs[i],
-                    SERVOS[i].homeAngle, PARK[i]);
+                    SERVOS[i].homeAngle, PARK[i], usInt(i, targetAngle[i]), loUs(i), hiUs(i));
     Serial.printf("  Lo trinh: %d diem (%s) | toc do %u%% | mat ban %.0f mm | osc %.0f Hz | estop=%d\n", frameCount,
                   pathSaved ? "da luu flash" : "chua luu flash", speedPct, kin::floorZ, pca::oscHz, estopped);
     Serial.printf("  Bo bu: %s | vong khi vuon ngang: vai %.1f, khuyu %.1f, co tay %.1f do\n", comp::on ? "bat" : "tat",
                   comp::sag[0], comp::sag[1], comp::sag[2]);
     for (uint8_t i = 0; i < NUM_SERVOS; i++)
-      Serial.printf("  s%u bu 45=%.1f 135=%.1f khe ho=%.1f | dang bu %.2f do | park %u\n", i, comp::lin[i][0],
-                    comp::lin[i][1], comp::gap[i], comp::out(i, motion::ax[i].pos) - motion::ax[i].pos, PARK[i]);
+      Serial.printf("  s%u bu 45=%.1f 135=%.1f khe ho=%.1f | dang bu %.2f do | park %ld us\n", i, comp::lin[i][0],
+                    comp::lin[i][1], comp::gap[i], comp::out(i, motion::out(i)) - motion::out(i), usInt(i, PARK[i]));
+    Serial.printf("  Chong rung de: muc %u | de %s | chan mat ban khi tu dieu khien: %s\n", idle::mode,
+                  baseGate.every ? "dang giu luc" : "dang nha luc", kin::guard ? "bat" : "tat");
     Serial.printf("  WiFi %s: %u thiet bi, %u trang web | firmware %s, %u KB\n", AP_SSID, WiFi.softAPgetStationNum(),
                   (unsigned)ws.count(), __DATE__ " " __TIME__, ESP.getSketchSize() / 1024);
   } else {
@@ -453,12 +492,16 @@ void handleCommand(String line, bool web = false) {
 
 String stateJson() {
   float r, z, phi;
-  kin::fk(motion::angle(CH_SHOULDER), motion::angle(CH_ELBOW), motion::angle(CH_WPITCH), r, z, phi);
-  String s; s.reserve(360);
-  s = "{\"a\":[";
+  kin::fk(motion::out(CH_SHOULDER), motion::out(CH_ELBOW), motion::out(CH_WPITCH), r, z, phi);
+  String s; s.reserve(440);
+  s = "{\"u\":[";
+  for (uint8_t i = 0; i < NUM_SERVOS; i++) { if (i) s += ','; s += usInt(i, motion::out(i)); }
+  s += "],\"ut\":[";
+  for (uint8_t i = 0; i < NUM_SERVOS; i++) { if (i) s += ','; s += usInt(i, targetAngle[i]); }
+  s += "],\"a\":[";
   for (uint8_t i = 0; i < NUM_SERVOS; i++) { if (i) s += ','; s += motion::angle(i); }
   s += "],\"t\":[";
-  for (uint8_t i = 0; i < NUM_SERVOS; i++) { if (i) s += ','; s += targetAngle[i]; }
+  for (uint8_t i = 0; i < NUM_SERVOS; i++) { if (i) s += ','; s += lroundf(targetAngle[i]); }
   s += "],\"rec\":";   s += recording ? 1 : 0;
   s += ",\"play\":";   s += playing ? 1 : 0;
   s += ",\"estop\":";  s += estopped ? 1 : 0;
@@ -471,10 +514,11 @@ String stateJson() {
   s += ",\"co\":[";
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     if (i) s += ',';
-    s += String(comp::out(i, motion::ax[i].pos) - motion::ax[i].pos, 1);
+    s += String(comp::out(i, motion::out(i)) - motion::out(i), 1);
   }
   s += ']';
   s += ",\"park\":";   s += parking ? 1 : 0;
+  s += ",\"be\":";     s += baseGate.every;
   s += ",\"ota\":";    s += otaBusy ? 1 : 0;
   s += ",\"r\":";      s += String(r, 0);
   s += ",\"z\":";      s += String(z + L0_BASE_HEIGHT, 0);
@@ -483,7 +527,7 @@ String stateJson() {
 }
 
 String configJson() {
-  String s; s.reserve(1400);
+  String s; s.reserve(1900);
   s = "{\"cfg\":{\"servos\":[";
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     const ServoConfig& c = SERVOS[i];
@@ -497,13 +541,19 @@ String configJson() {
     s += ",\"pmin\":";  s += c.minPulseUs;
     s += ",\"pmax\":";  s += c.maxPulseUs;
     s += ",\"v\":";     s += c.maxVel;
-    s += ",\"acc\":";   s += c.maxAcc; s += '}';
+    s += ",\"acc\":";   s += c.maxAcc;
+    s += ",\"lo\":";    s += loUs(i);
+    s += ",\"hi\":";    s += hiUs(i);
+    s += ",\"hu\":";    s += usInt(i, c.homeAngle);
+    s += ",\"pu\":";    s += usInt(i, PARK[i]);
+    s += ",\"vu\":";    s += lroundf(c.maxVel * usRate(i));
+    s += ",\"au\":";    s += lroundf(c.maxAcc * usRate(i)); s += '}';
   }
   s += "],\"L\":[";
   s += L0_BASE_HEIGHT; s += ','; s += L1_UPPER_ARM; s += ','; s += L2_FOREARM; s += ','; s += L3_HAND;
   s += "],\"zero\":["; s += kin::zero[0]; s += ','; s += kin::zero[1]; s += ','; s += kin::zero[2];
   s += "],\"dir\":[";  s += kin::dir[0];  s += ','; s += kin::dir[1];  s += ','; s += kin::dir[2];
-  s += "],\"jogDeg\":"; s += JOG_DEG;
+  s += "],\"jogUs\":"; s += JOG_US;
   s += ",\"jogMm\":";   s += JOG_MM;
   s += ",\"tip\":";     s += L3_JAW_TIP;
   s += ",\"jogTick\":"; s += JOG_TICK_MS;
@@ -511,11 +561,15 @@ String configJson() {
   s += ",\"osc\":";     s += String(pca::oscHz, 0);
   s += ",\"pre\":";     s += pca::prescale();
   s += ",\"floor\":";   s += kin::floorZ;
+  s += ",\"guard\":";   s += kin::guard ? 1 : 0;
   s += ",\"spdMin\":";  s += SPEED_MIN_PCT;
   s += ",\"build\":\""; s += __DATE__ " " __TIME__;
   s += "\",\"fw\":";   s += ESP.getSketchSize();
   s += ",\"otaMax\":";  s += ESP.getFreeSketchSpace();
   s += ",\"otaTries\":"; s += OTA_MAX_TRIES;
+  s += ",\"chip\":";    s += CONFIG_IDF_FIRMWARE_CHIP_ID;
+  s += ",\"calm\":";    s += idle::mode;
+  s += ",\"i2c\":[";    s += I2C_SDA_PIN; s += ','; s += I2C_SCL_PIN; s += ']';
   s += ",\"comp\":{\"on\":"; s += comp::on ? 1 : 0;
   s += ",\"sag\":[";
   for (uint8_t k = 0; k < 3; k++) { if (k) s += ','; s += String(comp::sag[k], 2); }
@@ -554,22 +608,28 @@ void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type,
 
 void updateMotion() {
   static uint32_t last = 0;
-  uint32_t now = millis();
-  if (now - last < MOTION_TICK_MS) return;
-  float dt = fminf((now - last) / 1000.0f, 0.1f);
-  last = now;
+  constexpr float DT = OUT_TICK_MS / 1000.0f;
+  uint32_t gap = millis() - last;
+  if (gap < OUT_TICK_MS) return;
+  if (gap > OUT_CATCHUP_MS) { last += gap - OUT_CATCHUP_MS; gap = OUT_CATCHUP_MS; }
+  uint8_t ticks = gap / OUT_TICK_MS;
+  last += ticks * OUT_TICK_MS;
   if (estopped) return;
-  bool moved[NUM_SERVOS], shifted[NUM_SERVOS];
-  float q[NUM_SERVOS], v[NUM_SERVOS];
-  for (uint8_t i = 0; i < NUM_SERVOS; i++) {
-    moved[i] = motion::step(i, targetAngle[i], dt);
-    q[i] = motion::ax[i].pos;
-    v[i] = motion::ax[i].vel;
+  bool fresh[NUM_SERVOS] = {false};
+  for (; ticks; ticks--) {
+    bool shifted[NUM_SERVOS];
+    float q[NUM_SERVOS], v[NUM_SERVOS];
+    for (uint8_t i = 0; i < NUM_SERVOS; i++) {
+      fresh[i] |= motion::advance(i, targetAngle[i], DT);
+      q[i] = motion::out(i);
+      v[i] = motion::trend(i);
+    }
+    comp::update(q, v, DT, shifted);
+    for (uint8_t i = 0; i < NUM_SERVOS; i++) fresh[i] |= shifted[i];
   }
-  comp::update(q, v, dt, shifted);
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
-    if (!moved[i] && !shifted[i]) continue;
-    writeOut(i);
+    if (!fresh[i]) continue;
+    writeOut(i, 0);
     stateDirty = true;
   }
 }
@@ -577,6 +637,22 @@ void updateMotion() {
 bool allReached() {
   for (uint8_t i = 0; i < NUM_SERVOS; i++) if (!motion::settled(i, targetAngle[i])) return false;
   return true;
+}
+
+void updateBaseIdle() {
+  if (!pca::ok || estopped) return;
+  uint32_t now = millis();
+  const ServoConfig& c = SERVOS[CH_BASE];
+  float pos = motion::out(CH_BASE);
+  uint8_t every = 1;
+  if (rawUs[CH_BASE] > 0.0f) {
+    if (rawRest) every = idle::fade(baseGate, now);
+  } else if (idle::mode != idle::CALM_OFF && idle::middle(pos, c.minAngle, c.maxAngle)) {
+    if (motion::settled(CH_BASE, targetAngle[CH_BASE])) every = idle::fade(baseGate, now);
+    else if (idle::mode == idle::CALM_THIN || fabsf(targetAngle[CH_BASE] - pos) <= BASE_NEAR_DEG) every = 2;
+  }
+  if (every != baseGate.every) stateDirty = true;
+  if (idle::step(baseGate, every, now)) pca::pulseUs(c.pcaCh, outUs(CH_BASE), baseGate.live);
 }
 
 void updatePlayback() {
@@ -611,12 +687,25 @@ void savePending() {
   }
 }
 
+int loadFrames() {
+  int n = store::loadPath(frames, MAX_FRAMES, sizeof(Frame));
+  if (n) return n;
+  n = store::loadPath(frames, MAX_FRAMES, sizeof(DegFrame), store::DEG_PATH_MAGIC);
+  for (int k = n - 1; k >= 0; k--) {
+    DegFrame d;
+    memcpy(&d, (const uint8_t*)frames + k * sizeof(DegFrame), sizeof(d));
+    for (uint8_t i = 0; i < NUM_SERVOS; i++) frames[k].us[i] = lroundf(usAt(i, d.a[i]));
+    frames[k].dtMs = d.dtMs;
+  }
+  return n;
+}
+
 void reportI2C() {
   uint8_t found[16];
   uint8_t n = pca::scan(found, sizeof(found));
   Serial.printf("!!! KHONG THAY PCA9685 o dia chi 0x%02X\n", PCA_ADDR);
   if (n == 0) {
-    Serial.println(F("    Bus I2C khong co thiet bi nao: kiem tra SDA=21, SCL=22, VCC=3.3V, GND chung"));
+    Serial.printf("    Bus I2C khong co thiet bi nao: kiem tra SDA=%u, SCL=%u, VCC=3.3V, GND chung\n", I2C_SDA_PIN, I2C_SCL_PIN);
     return;
   }
   Serial.print(F("    Thiet bi I2C tim thay:"));
@@ -683,8 +772,9 @@ void otaChunk(AsyncWebServerRequest* r, const String&, size_t index, uint8_t* da
     otaDone = false;
     otaCode = otaCheck(r);
     if (otaCode == 200) {
-      if (!ota::isImage(data, len)) {
-        otaCode = 400; snprintf(otaMsg, sizeof(otaMsg), "bad");
+      ota::Img img = ota::image(data, len, CONFIG_IDF_FIRMWARE_CHIP_ID);
+      if (img != ota::IMG_OK) {
+        otaCode = 400; snprintf(otaMsg, sizeof(otaMsg), img == ota::IMG_CHIP ? "chip" : "bad");
       } else {
         if (Update.isRunning()) Update.abort();
         if (Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) { otaLastMs = millis(); otaBusy = true; }
@@ -743,7 +833,7 @@ void setup() {
   speedPct = constrain((int)cal::loadSpeed(), (int)SPEED_MIN_PCT, 100);
   motion::scale = speedPct / 100.0f;
   store::begin();
-  frameCount = store::loadPath(frames, MAX_FRAMES, sizeof(Frame));
+  frameCount = loadFrames();
   pathSaved = frameCount > 0;
   Serial.printf("Toc do %u%% | Lo trinh trong flash: %d diem%s\n", speedPct, frameCount,
                 store::fsOk ? "" : " (LOI LittleFS)");
@@ -757,11 +847,12 @@ void setup() {
   uint8_t warm = comp::servoStartup(cur);
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     motion::reset(i, cur[i]);
-    targetAngle[i] = clampAngle(i, lroundf(cur[i]));
+    targetAngle[i] = clampAngle(i, cur[i]);
     if (fabsf(targetAngle[i] - cur[i]) > 1.0f)
-      Serial.printf("%s dang o %.0f do, ngoai gioi han -> cham ve %d do\n", SERVOS[i].name, cur[i], targetAngle[i]);
+      Serial.printf("%s dang o %.0f us, ngoai gioi han -> cham ve %ld us\n", SERVOS[i].name, usAt(i, cur[i]), usInt(i, targetAngle[i]));
   }
   motion::plan(targetAngle);
+  idle::wake(baseGate, millis(), BASE_SETTLE_MS);
   if (warm) Serial.printf("%u servo dang giu goc cu -> giu nguyen tai cho\n", warm);
   else Serial.println(F("Servo da ve tu the park."));
 
@@ -774,6 +865,9 @@ void setup() {
   server.addHandler(&ws);
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
     r->send(200, "text/html", (const uint8_t*)INDEX_HTML, strlen_P(INDEX_HTML));
+  });
+  server.on("/build", HTTP_GET, [](AsyncWebServerRequest* r) {
+    r->send(200, "text/plain", __DATE__ " " __TIME__);
   });
   server.on("/ota", HTTP_GET, [](AsyncWebServerRequest* r) {
     int code = otaCheck(r);
@@ -808,6 +902,7 @@ void loop() {
   watchOta();
   updatePlayback();
   updateMotion();
+  updateBaseIdle();
   if (pendId && !estopped && allReached()) { reply(pendId, "done"); pendId = 0; }
   savePending();
 

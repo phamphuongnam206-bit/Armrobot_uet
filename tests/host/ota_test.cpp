@@ -20,7 +20,16 @@ int main() {
   CHECK(c == 423, "khoa sat luc tran so"); c = ota::auth("2712", 0xFFFFFF00u + 61000, m, sizeof m);
   CHECK(c == 200, "millis tran so van mo khoa dung (%d)", c);
   uint8_t img[1] = {0xE9}, bad[1] = {0x7F};
-  CHECK(ota::isImage(img, 1) && !ota::isImage(bad, 1) && !ota::isImage(img, 0), "nhan dang file");
+  CHECK(ota::image(img, 1, 9) == ota::IMG_OK && ota::image(bad, 1, 9) == ota::IMG_BAD && ota::image(img, 0, 9) == ota::IMG_BAD,
+        "nhan dang file");
+  uint8_t s3[24] = {0xE9}, cu[24] = {0xE9};
+  s3[12] = 9;
+  printf("3) Chip: file S3 nap vao S3 = %d, vao ESP32 thuong = %d; file ESP32 thuong vao S3 = %d (0 dung, 2 sai chip)\n",
+         ota::image(s3, 24, 9), ota::image(s3, 24, 0), ota::image(cu, 24, 9));
+  CHECK(ota::image(s3, 24, 9) == ota::IMG_OK && ota::image(cu, 24, 0) == ota::IMG_OK, "dung chip");
+  CHECK(ota::image(s3, 24, 0) == ota::IMG_CHIP && ota::image(cu, 24, 9) == ota::IMG_CHIP, "sai chip phai tu choi");
+  s3[13] = 1;
+  CHECK(ota::image(s3, 24, 9) == ota::IMG_CHIP, "chip id 16 bit");
   printf(fail ? "\nKET QUA: %d LOI\n" : "\nKET QUA: TAT CA DAT\n", fail);
   return fail != 0;
 }

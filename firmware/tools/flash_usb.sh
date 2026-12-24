@@ -6,7 +6,7 @@ PY=~/.platformio/penv/bin/python
 WAIT=${1:-600}
 
 find_port() {
-  local ports=(/dev/cu.usbserial*(N) /dev/cu.wchusbserial*(N) /dev/cu.SLAB_USBtoUART*(N))
+  local ports=(/dev/cu.usbserial*(N) /dev/cu.wchusbserial*(N) /dev/cu.SLAB_USBtoUART*(N) /dev/cu.usbmodem*(N))
   print -r -- ${ports[1]}
 }
 

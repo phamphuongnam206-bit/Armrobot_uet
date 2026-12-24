@@ -3,9 +3,9 @@
 const out=[],fail=[];const log=(...a)=>out.push(a.join(' '));const chk=(c,s)=>{if(!c)fail.push(s)};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));const now=()=>performance.now();
 let H=[];const orig=ws.onmessage;
-ws.onmessage=e=>{orig(e);const m=JSON.parse(e.data);if(m.a)H.push({t:now(),a:[...m.a],tt:[...m.t],co:m.co?[...m.co]:null,cd:m.cd,msg:m.msg})};
+ws.onmessage=e=>{orig(e);const m=JSON.parse(e.data);if(m.a)H.push({t:now(),a:[...m.a],tt:[...m.t],u:[...m.u],ut:[...m.ut],co:m.co?[...m.co]:null,cd:m.cd,msg:m.msg})};
 const last=()=>H[H.length-1];
-const waitSettle=async(max=8000)=>{const t0=now();while(now()-t0<max){await sleep(20);const s=last();if(s&&s.t>t0+5&&s.a.every((v,i)=>v==s.tt[i]))return now()-t0}return -1};
+const waitSettle=async(max=8000)=>{const t0=now();while(now()-t0<max){await sleep(20);const s=last();if(s&&s.t>t0+5&&s.u.every((v,i)=>v==s.ut[i]))return now()-t0}return -1};
 const waitCo=async(max=3000)=>{await sleep(60);const t0=now();let p=JSON.stringify(last().co),n=0;while(now()-t0<max){await sleep(40);const c=JSON.stringify(last().co);if(c==p){if(++n>=4)return}else{n=0;p=c}}};
 const msgs=t0=>H.filter(h=>h.t>=t0&&h.msg).map(h=>h.msg);
 const put=(id,v)=>{const e=$(id);e.value=v;e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'))};

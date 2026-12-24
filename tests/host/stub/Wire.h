@@ -1,6 +1,9 @@
 #pragma once
 #include <vector>
 #include <string>
+#include <functional>
+#include <cstring>
+#include <cstdint>
 struct FakePCA {
   uint8_t reg[256]; uint8_t ptr = 0, addr = 0x40; bool present = true;
   int sleeps = 0, blockedPrescale = 0; std::vector<int> chWrites;
@@ -17,11 +20,13 @@ struct FakePCA {
 class TwoWire {
  public:
   FakePCA dev; uint8_t txa = 0; std::vector<uint8_t> tx, rx; size_t ri = 0;
+  std::function<void(size_t)> onBus;
   bool begin(int, int, uint32_t = 0) { return true; }
   void beginTransmission(uint8_t a) { txa = a; tx.clear(); }
   void beginTransmission(int a) { beginTransmission((uint8_t)a); }
   size_t write(uint8_t b) { tx.push_back(b); return 1; }
   uint8_t endTransmission(bool = true) {
+    if (onBus) onBus(tx.size() + 1);
     if (!dev.present || txa != dev.addr) return 2;
     if (tx.empty()) return 0;
     dev.ptr = tx[0]; for (size_t i = 1; i < tx.size(); i++) dev.put(tx[i]);

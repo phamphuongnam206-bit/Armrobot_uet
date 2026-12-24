@@ -3,15 +3,15 @@
 const out=[],fail=[];const log=(...a)=>out.push(a.join(' '));const chk=(c,s)=>{if(!c)fail.push(s)};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));const now=()=>performance.now();
 let H=[];const orig=ws.onmessage;
-ws.onmessage=e=>{orig(e);const m=JSON.parse(e.data);if(m.a)H.push({t:now(),a:[...m.a],tt:[...m.t],play:m.play,estop:m.estop,pi:m.pi,msg:m.msg})};
+ws.onmessage=e=>{orig(e);const m=JSON.parse(e.data);if(m.a)H.push({t:now(),a:[...m.a],tt:[...m.t],u:[...m.u],ut:[...m.ut],play:m.play,estop:m.estop,pi:m.pi,msg:m.msg})};
 const last=()=>H[H.length-1];
-const waitSettle=async(max=6000)=>{const t0=now();while(now()-t0<max){await sleep(20);const s=last();if(s&&s.t>t0+5&&s.a.every((v,i)=>v==s.tt[i])&&!s.play)return now()-t0}return -1};
+const waitSettle=async(max=6000)=>{const t0=now();while(now()-t0<max){await sleep(20);const s=last();if(s&&s.t>t0+5&&s.u.every((v,i)=>v==s.ut[i])&&!s.play)return now()-t0}return -1};
 const arrive=(i,tg,from)=>{let t=-1;for(const h of H){if(h.t<from)continue;if(h.a[i]==tg){if(t<0)t=h.t}else t=-1}return t<0?-1:t-from};
 const vpeak=(i,from,win=400)=>{const hs=H.filter(h=>h.t>=from);let v=0;for(const h of hs){const g=hs.find(x=>x.t>=h.t+win);if(g)v=Math.max(v,Math.abs(g.a[i]-h.a[i])/(g.t-h.t)*1000)}return v};
 await sleep(300);
-chk(C&&C.tick==20&&C.servos[1].v==60,'cfg tick/v');
+chk(C&&C.tick==20&&C.servos[1].vu==787,'cfg tick/v');
 log('0) Khoi dong: a=',last().a.join(','),' t=',last().tt.join(','));
-chk(last().a.join()==C.servos.map(s=>s.park).join(),'khoi dong khong o park');
+chk(last().u.join()==C.servos.map(s=>s.pu).join(),'khoi dong khong o park');
 send('home');await waitSettle();
 
 let t0=now();send('s1 30');await waitSettle();

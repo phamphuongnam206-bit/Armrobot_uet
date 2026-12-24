@@ -3,7 +3,7 @@
 int fail = 0;
 #define CHECK(c, ...) do { if (!(c)) { fail++; printf("  FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 
-void where(const int* a, float& x, float& y, float& z, float& pitch) {
+void where(const float* a, float& x, float& y, float& z, float& pitch) {
   float r, zz, ph;
   kin::fk(a[CH_SHOULDER], a[CH_ELBOW], a[CH_WPITCH], r, zz, ph);
   float yaw = radians((a[CH_BASE] - BASE_ZERO) / BASE_DIR);
@@ -21,7 +21,7 @@ kin::Goal goal(float x, float y, float z) {
 }
 
 int main() {
-  int from[NUM_SERVOS];
+  float from[NUM_SERVOS];
   for (int i = 0; i < NUM_SERVOS; i++) from[i] = SERVOS[i].homeAngle;
   kin::Goal g;
 
@@ -45,7 +45,7 @@ int main() {
   for (float x = 95; x <= 200; x += 15)
     for (float y = -100; y <= 100; y += 25)
       for (float z = 35; z <= 65; z += 15) {
-        int t[NUM_SERVOS] = {};
+        float t[NUM_SERVOS] = {};
         float used = 0;
         n++;
         kin::Goal q = goal(x, y, z);
@@ -64,15 +64,15 @@ int main() {
       }
   printf("   chi xuong thang: %d/%d diem | tu chon goc: %d/%d diem, goc kep %.0f..%.0f, tam voi %.0f..%.0f mm\n", down,
          n, reach, n, pMin, pMax, rMin, rMax);
-  printf("   sai lech vi tri lon nhat %.1f mm, goc kep lech %.1f do (servo nhay 1 do)\n", worst, worstPitch);
+  printf("   sai lech vi tri lon nhat %.2f mm, goc kep lech %.1f do (chi lech khi sat gioi han khop)\n", worst, worstPitch);
   CHECK(reach > down, "tu chon goc phai voi duoc nhieu diem hon");
-  CHECK(worst < 6.0f, "sai lech vi tri %.1f mm", worst);
-  CHECK(worstPitch < 3.0f, "goc kep lech %.1f do", worstPitch);
+  CHECK(worst < 2.5f, "sai lech vi tri %.1f mm", worst);
+  CHECK(worstPitch < 1.6f, "goc kep lech %.1f do", worstPitch);
   CHECK(pMin >= GO_PITCH_MIN && pMax <= GO_PITCH_MAX, "goc kep ngoai khoang cho phep");
   CHECK(floorHit == 0, "%d tu the cham ban", floorHit);
 
   printf("3) Cac truong hop loi\n");
-  int t[NUM_SERVOS] = {};
+  float t[NUM_SERVOS] = {};
   float used = 0;
   CHECK(kin::goSolve(from, goal(400, 0, 50), t, used) == kin::IK_REACH, "diem xa 400 mm phai bao ngoai tam voi");
   CHECK(kin::goSolve(from, goal(NAN, 0, 50), t, used) == kin::IK_BAD, "x = nan phai bao sai");
@@ -100,21 +100,21 @@ int main() {
   CHECK(kin::goSolve(from, fx, t, again) == kin::IK_OK && again == used, "goc kep chi dinh phai giu nguyen");
   fx.pitch = 30;
   CHECK(kin::goSolve(from, fx, t, again) != kin::IK_OK, "goc kep 30 (ngua len) phai bao loi");
-  int left[NUM_SERVOS] = {}, right[NUM_SERVOS] = {}, ahead[NUM_SERVOS] = {};
+  float left[NUM_SERVOS] = {}, right[NUM_SERVOS] = {}, ahead[NUM_SERVOS] = {};
   CHECK(kin::goSolve(from, goal(sx, sy, 50), left, used) == kin::IK_OK, "diem ben trai");
   CHECK(kin::goSolve(from, goal(sx, -sy, 50), right, used) == kin::IK_OK, "diem ben phai");
   kin::parseGoal("0 0 50 a 30", g);
   g.x = r0;
   CHECK(kin::goSolve(from, g, ahead, used) == kin::IK_OK, "diem thang truoc co xoay");
-  printf("   de: trai %d, thang %d, phai %d | xoay co tay 30 do -> lenh %d\n", left[CH_BASE], ahead[CH_BASE],
+  printf("   de: trai %.1f, thang %.1f, phai %.1f | xoay co tay 30 do -> lenh %.1f\n", left[CH_BASE], ahead[CH_BASE],
          right[CH_BASE], ahead[CH_WROLL]);
   CHECK(left[CH_BASE] < ahead[CH_BASE] && ahead[CH_BASE] < right[CH_BASE], "chieu quay de sai");
-  CHECK(ahead[CH_BASE] == lroundf(BASE_ZERO), "thang truoc phai la goc %.0f", BASE_ZERO);
-  CHECK(ahead[CH_WROLL] == lroundf(WROLL_ZERO + WROLL_DIR * 30), "xoay co tay sai");
+  CHECK(fabsf(ahead[CH_BASE] - BASE_ZERO) < 0.01f, "thang truoc phai la goc %.0f", BASE_ZERO);
+  CHECK(fabsf(ahead[CH_WROLL] - (WROLL_ZERO + WROLL_DIR * 30)) < 0.01f, "xoay co tay sai");
   kin::parseGoal("0 0 50 a 500", g);
   g.x = r0;
   CHECK(kin::goSolve(from, g, t, used) == kin::IK_LIMIT, "xoay qua gioi han phai bao loi");
-  int keep[NUM_SERVOS] = {};
+  float keep[NUM_SERVOS] = {};
   CHECK(kin::goSolve(from, goal(r0, 0, 50), keep, used) == kin::IK_OK && keep[CH_WROLL] == from[CH_WROLL] &&
             keep[CH_GRIPPER] == from[CH_GRIPPER], "khong cho xoay thi giu nguyen co tay va kep");
 

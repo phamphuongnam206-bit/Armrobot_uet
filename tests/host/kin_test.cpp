@@ -3,8 +3,8 @@
 int fail = 0;
 #define CHECK(c, ...) do { if (!(c)) { fail++; printf("  FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 float lz(float s, float e, float w) { return kin::lowZ(s, e, w); }
-bool ok(float s0, float e0, float w0, int s1, int e1, int w1) {
-  float f[NUM_SERVOS] = {90, s0, e0, w0, 90, 75}; int t[NUM_SERVOS] = {90, s1, e1, w1, 90, 75};
+bool ok(float s0, float e0, float w0, float s1, float e1, float w1) {
+  float f[NUM_SERVOS] = {90, s0, e0, w0, 90, 75}, t[NUM_SERVOS] = {90, s1, e1, w1, 90, 75};
   for (int i = 0; i < NUM_SERVOS; i++) motion::reset(i, f[i]);
   return kin::floorOk(t, 0.02f);
 }
@@ -36,30 +36,34 @@ int main() {
   memcpy(keep, SERVOS, sizeof(keep));
   for (int i = 1; i <= 3; i++) { SERVOS[i].minAngle = 15; SERVOS[i].maxAngle = 165; }
   printf("   (thu thuat toan tren tam vai/khuyu/gap co dinh 15-165 do, khong phu thuoc cau hinh tay)\n");
-  int t[NUM_SERVOS] = {90, 60, 130, 60, 90, 75};
+  float t[NUM_SERVOS] = {90, 60, 130, 60, 90, 75};
+  float ra, za, pa, rb, zb, pb;
+  kin::fk(t[1], t[2], t[3], ra, za, pa);
   CHECK(kin::ikStep(t, 0, -5, false), "IK ha");
-  printf("   tu 60/130/60 ha 5 mm (khong gioi han): %d/%d/%d\n", t[1], t[2], t[3]);
-  CHECK(t[1] == 56 && t[2] == 137 && t[3] == 57, "khac ket qua Python");
-  int j[NUM_SERVOS] = {90, 60, 130, 60, 90, 75};
+  kin::fk(t[1], t[2], t[3], rb, zb, pb);
+  printf("   tu 60/130/60 ha 5 mm (khong gioi han): %.2f/%.2f/%.2f, that ra dz %.3f mm, dr %.3f mm, nghieng %.3f do\n", t[1], t[2], t[3], zb - za, rb - ra, pb - pa);
+  CHECK(lroundf(t[1]) == 56 && lroundf(t[2]) == 137 && lroundf(t[3]) == 57, "khac ket qua Python");
+  CHECK(fabsf(zb - za + 5) < 0.02f && fabsf(rb - ra) < 0.02f && fabsf(pb - pa) < 0.02f, "IK phai chinh xac, khong lam tron do");
+  float j[NUM_SERVOS] = {90, 60, 130, 60, 90, 75};
   CHECK(kin::ikStep(j, 0, -5, true), "IK ha jog");
-  printf("   co gioi han toc do (jog 40 ms): %d/%d/%d\n", j[1], j[2], j[3]);
-  CHECK(abs(j[1] - 60) <= 3 && abs(j[2] - 130) <= 4 && abs(j[3] - 60) <= 5, "jog vuot toc do");
-  int h[NUM_SERVOS] = {90, 90, 90, 90, 90, 75};
+  printf("   co gioi han toc do (jog 40 ms): %.2f/%.2f/%.2f\n", j[1], j[2], j[3]);
+  CHECK(fabsf(j[1] - 60) <= 2.5f && fabsf(j[2] - 130) <= 3.4f && fabsf(j[3] - 60) <= 4.9f, "jog vuot toc do");
+  float h[NUM_SERVOS] = {90, 90, 90, 90, 90, 75};
   CHECK(!kin::ikStep(h, 5, 0, true), "home W phai ngoai tam");
   kin::zero[0] = 180; kin::dir[0] = -1;
-  int m[NUM_SERVOS] = {90, 120, 130, 60, 90, 75};
+  float m[NUM_SERVOS] = {90, 120, 130, 60, 90, 75};
   float r0, z0, p0, r1, z1, p1;
   kin::fk(m[1], m[2], m[3], r0, z0, p0);
   CHECK(kin::ikStep(m, 0, -5, false), "IK voi chieu vai dao");
   kin::fk(m[1], m[2], m[3], r1, z1, p1);
   printf("   vai lap nguoc chieu (zero 180, dir -1): dz = %.1f mm, dr = %.1f mm, nghieng kep %.1f do\n", z1 - z0, r1 - r0, p1 - p0);
-  CHECK(fabsf(z1 - z0 + 5) < 2.5f && fabsf(r1 - r0) < 2.5f && fabsf(p1 - p0) < 2.0f, "IK sai khi dao chieu");
+  CHECK(fabsf(z1 - z0 + 5) < 0.05f && fabsf(r1 - r0) < 0.05f && fabsf(p1 - p0) < 0.05f, "IK sai khi dao chieu");
   kin::zero[0] = 0; kin::dir[0] = 1;
   memcpy(SERVOS, keep, sizeof(keep));
 
   printf("4) Toc do chung 50%%: de 0 -> 90\n");
   motion::scale = 0.5f; motion::reset(0, 0);
-  int tg[NUM_SERVOS] = {90, 90, 90, 90, 90, 75};
+  float tg[NUM_SERVOS] = {90, 90, 90, 90, 90, 75};
   for (int i = 1; i < NUM_SERVOS; i++) motion::reset(i, tg[i]);
   motion::plan(tg);
   float tt = 0, vmax = 0;

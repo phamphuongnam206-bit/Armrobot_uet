@@ -23,8 +23,8 @@ int main() {
   }
   for (int ch = 6; ch < 16; ch++) CHECK(fullOff(ch), "kenh %d khong dung phai tat", ch);
   std::string order; for (int c : Wire.dev.chWrites) order += std::to_string(c) + " ";
-  printf("   thu tu bat kenh: %s(can 4 5 3 2 1 0)\n", order.c_str());
-  CHECK(order == "4 5 3 2 1 0 ", "thu tu bat servo");
+  printf("   thu tu bat kenh: %s(can 5 4 3 2 1 0)\n", order.c_str());
+  CHECK(order == "5 4 3 2 1 0 ", "thu tu bat servo");
   int chans[6] = {0}; for (int i = 0; i < NUM_SERVOS; i++) chans[SERVOS[i].pcaCh]++;
   for (int c = 0; c < 6; c++) CHECK(chans[c] == 1, "CH%d dung %d lan (moi servo 1 kenh rieng)", c, chans[c]);
 
@@ -46,7 +46,7 @@ int main() {
   printf("3b) Warm reset khi servo dang nam ngoai gioi han moi (vua doi hieu chinh)\n");
   servoWrite(2, SERVOS[2].maxAngle + 16);
   resetEsp(); pca::begin(); warm = comp::servoStartup(cur);
-  printf("   khuyu that %.1f do, gioi han %d..%d\n", cur[2], SERVOS[2].minAngle, SERVOS[2].maxAngle);
+  printf("   khuyu that %.1f do, gioi han %.0f..%.0f\n", cur[2], SERVOS[2].minAngle, SERVOS[2].maxAngle);
   CHECK(Wire.dev.chWrites.empty(), "khong duoc ghi de kenh nao luc reset");
   CHECK(fabsf(cur[2] - (SERVOS[2].maxAngle + 16)) <= 1, "phai bao dung goc that %.1f, khong ep ve gioi han", cur[2]);
 
@@ -59,7 +59,7 @@ int main() {
 
   printf("5) Rut day I2C khi dang chay, roi cam lai\n");
   Wire.dev.present = false;
-  for (int k = 0; k < 3; k++) servoWrite(0, 90 + k);
+  for (int k = 0; k < 3; k++) servoWrite(0, 100 + k);
   CHECK(!pca::ok, "phai phat hien mat ket noi sau 3 lan loi");
   Wire.dev.present = true;
   CHECK(pca::begin(), "ket noi lai");
