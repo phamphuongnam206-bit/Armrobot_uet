@@ -78,6 +78,11 @@ try{
  ok($('note').className==='warn'&&$('noteT').textContent.startsWith('Camera bị xê dịch'),'canh bao camera bi doi: '+$('noteT').textContent);
  S={...S0,seg_mode:'dark'};render();
  ok($('note').className==='hide','che do khac khong hien bang bao');
+ const tableNote=t=>{S={...S0,seg_mode:'model',work_area:true,decision:null,aim:null,table:t};render();return $('note').className+'|'+$('noteT').textContent};
+ ok(tableNote({light:true,level:251,burn:.9}).startsWith('warn|Mặt bàn bị cháy sáng'),'canh bao ban chay sang: '+$('noteT').textContent);
+ ok(tableNote({light:true,level:40,burn:0}).startsWith('warn|Ảnh đang quá tối'),'canh bao anh toi: '+$('noteT').textContent);
+ ok(tableNote({light:true,level:190,burn:0}).startsWith('hide')&&$('segNote').textContent.startsWith('Đang nhận: bàn sáng'),'bao dang nhan ban sang');
+ ok(tableNote({light:false,level:null,burn:0}).startsWith('hide')&&$('segNote').textContent.startsWith('Đang nhận: nền tối'),'bao dang nhan nen toi');
 }catch(e){ok(false,'loi JS: '+e)}
 out.push('\nKET QUA: '+(bad?bad+' LOI':'TAT CA DAT'));
 const pre=document.createElement('pre');pre.id='out';pre.textContent=out.join('\n');document.body.appendChild(pre);

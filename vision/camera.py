@@ -9,6 +9,16 @@ K2 = -0.3899
 CAM_H = 640.0
 MARK_MM = 30.0
 PAPER_MM = 40.0
+PRINT_MM = 29.86
+PAPER_DROP = 0.8
+CELLS = 6
+CELL_AT = (-0.24, -0.12, 0.0, 0.12, 0.24)
+CELL_REACH = 0.3
+CELL_STEP = 0.0167
+CELL_N = 6
+CELL_SD = 0.018
+CELL_FLAT = 4.0
+CORNER = np.array([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]) * CELLS
 TILT_SD = math.radians(4.0)
 HEIGHT_SD = 40.0
 BLEED = 1.0
@@ -85,12 +95,56 @@ def sharpen(gray, pts):
     return out if np.abs(out - raw).max() < r else raw
 
 
-def true_quad(gray, quad):
+def cell_edges(ident, memo={}):
+    if ident not in memo:
+        book = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        c = np.pad(cv2.aruco.generateImageMarker(book, int(ident), CELLS) > 127, 1, constant_values=True)
+        out = [(k, r - 0.5, 1, 0, 1.0 if c[r, k] else -1.0) for r in range(1, CELLS + 1) for k in range(CELLS + 1) if c[r, k] != c[r, k + 1]]
+        out += [(k - 0.5, r, 0, 1, 1.0 if c[r, k] else -1.0) for k in range(1, CELLS + 1) for r in range(CELLS + 1) if c[r, k] != c[r + 1, k]]
+        memo[ident] = np.array(out, np.float64)
+    return memo[ident]
+
+
+def cell_quad(gray, quad, ident):
+    q = np.asarray(quad, np.float64)
+    g = cell_edges(ident)
+    p, way, sign = g[:, :2], g[:, 2:4], g[:, 4:]
+    to = cv2.getPerspectiveTransform((CORNER + CELLS / 2).astype(np.float32), q.astype(np.float32))
+    at = lambda v: cv2.perspectiveTransform(v.reshape(-1, 1, 2), to).reshape(-1, 2)
+    side = float(np.mean(np.linalg.norm(np.roll(q, -1, 0) - q, axis=1)))
+    base = np.stack([at(p + way[:, ::-1] * w) for w in CELL_AT], 1)[:, :, None]
+    step = np.stack([at(p + way[:, ::-1] * w + way * 0.1) for w in CELL_AT], 1)[:, :, None] / 0.1 - base / 0.1
+    c = p - CELLS / 2
+    f = np.hstack([sign, way, way[:, :1] * c, way[:, 1:] * c, (c * way).sum(1, keepdims=True) * c])
+    hold = np.diag([1e-6] * 7 + [CELL_FLAT] * 2)
+    s = np.arange(-CELL_REACH, CELL_REACH + 1e-6, CELL_STEP)
+    lens = np.exp(-0.5 * (s / (0.57 * CELL_REACH)) ** 2)
+    r, k = np.arange(len(g)), np.zeros(f.shape[1])
+    for _ in range(CELL_N):
+        mid = f @ k
+        v = (base + step * (mid[:, None] + s)[:, None, :, None]).astype(np.float32).reshape(-1, len(s), 2)
+        prof = cv2.remap(gray, v[..., 0], v[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).reshape(len(g), -1, len(s)).sum(1)
+        m = -np.gradient(prof, axis=1) * sign * lens
+        i = np.clip(m.argmax(1), 1, len(s) - 2)
+        a, b, e = m[r, i - 1], m[r, i], m[r, i + 1]
+        off = mid + s[i] + CELL_STEP * np.clip(0.5 * (a - e) / np.minimum(a - 2 * b + e, -1e-6), -1, 1)
+        w = np.ones(len(g))
+        for _ in range(6):
+            k = np.linalg.solve(f.T @ (f * w[:, None]) + hold, f.T @ (w * off))
+            w = 1.0 / (1.0 + ((off - f @ k) / CELL_SD) ** 2)
+    d = np.column_stack([k[1] + CORNER @ k[3:5], k[2] + CORNER @ k[5:7]]) + CORNER * (CORNER @ k[7:])[:, None]
+    if np.abs(d).max() > CELL_REACH:
+        return q.mean(0) + (q - q.mean(0)) * (1 + 2 * BLEED / 80.0)
+    q = at(CORNER + CELLS / 2 + d)
+    return q.mean(0) + (q - q.mean(0)) * MARK_MM / PRINT_MM
+
+
+def true_quad(gray, quad, ident=None):
     q = np.asarray(quad, np.float64)
     c = q.mean(0)
     side = float(np.mean(np.linalg.norm(np.roll(q, -1, 0) - q, axis=1)))
     k = side / 80.0
-    inn, out = [], []
+    inn, out, drop = [], [], []
     for i in range(4):
         a, b = q[i], q[(i + 1) % 4]
         d = (b - a) / np.linalg.norm(b - a)
@@ -105,6 +159,9 @@ def true_quad(gray, quad):
         near, far = np.nonzero(s < 5 * k)[0], np.nonzero(s > 7 * k)[0]
         inn.append(s[near[np.argmax(g[near])]])
         out.append(s[far[np.argmin(g[far])]])
+        drop.append(-float(g[far].min()) / max(1e-6, float(g[near].max())))
+    if ident is not None and np.median(drop) < PAPER_DROP:
+        return cell_quad(gray, q, ident)
     small, big = side + 2 * float(np.median(inn)), side + 2 * float(np.median(out))
     px = (small + big) / (MARK_MM + PAPER_MM)
     bleed = (MARK_MM * px - small) / 2
@@ -228,7 +285,7 @@ class Camera:
                 continue
             if gf is None:
                 gf = cv2.GaussianBlur(gray, (0, 0), 0.7).astype(np.float32)
-            a["sum"] += true_quad(gf, sharpen(gray, raw))
+            a["sum"] += true_quad(gf, sharpen(gray, raw), m["id"])
             a["n"] += 1
             a["raw"] += (raw.mean(0) - a["raw"]) / a["n"]
         have = {i: a["n"] for i, a in self.avg.items() if any(m["id"] == i for m in found)}

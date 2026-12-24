@@ -69,6 +69,7 @@ try{
  ok(rows.length===2&&rows.every(r=>r.children.length===5),'bang co dong vat va dong o khay');
  ok($('planN').textContent.includes('Tiếp theo'),'co danh sach tiep theo: '+$('planN').textContent);
  ok($('seg').value==='model','che do dang chon: '+$('seg').value);
+ ok(S.table&&!S.table.light&&$('segNote').textContent.startsWith('Đang nhận: nền tối'),'bao dang nhan nen toi');
  ok(!see('minBox')&&!see('emptyRow'),'an o co vat nho nhat va nut xac nhan khay rong');
  ok($('trayState').textContent.includes('Khay khít: đã khớp đủ 5 ô')&&$('trayState').textContent.includes('đã có: lục giác'),'dong khay: '+$('trayState').textContent);
  ok($('posH').textContent==='Tâm (mm)'&&$('objs').children.length===3,'bang vat tinh theo mm, '+$('objs').children.length+' vat');

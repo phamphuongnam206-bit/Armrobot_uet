@@ -41,6 +41,7 @@ class Scene:
         self.light = n / np.linalg.norm(n)
         self.wall = wall
         self.tint = np.array(tint, np.float32)
+        self.dim = 0.45
         self.items = []
         self.trays = []
 
@@ -165,7 +166,7 @@ class Scene:
         hull = cv2.convexHull((pts if o["shape"] == "cau" else np.vstack([low, shade])).astype(np.float32)).reshape(-1, 2)
         cv2.fillPoly(dim, [np.round(((hull - [x0, y0] + 0.5) * UP - 0.5) * 16).astype(np.int32)], 1.0, cv2.LINE_8, 4)
         dim = cv2.resize(cv2.GaussianBlur(dim, (0, 0), 3.5 * UP), (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
-        out[y0:y1, x0:x1] *= (1.0 - 0.45 * dim)[..., None]
+        out[y0:y1, x0:x1] *= (1.0 - self.dim * dim)[..., None]
         buf = np.zeros(size + (3,), np.float32)
         wgt = np.zeros(size, np.float32)
         if o["shape"] == "cau":

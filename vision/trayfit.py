@@ -3,7 +3,7 @@ import math
 import cv2
 import numpy as np
 
-from blocks import HALF, area2, seek, signed_dist, top_poly, walk
+from blocks import HALF, area2, outline, seek, signed_dist, top_poly, walk
 from camera import sample, solve_lsq, turn
 from dims import (FLOORS, KIND_NAMES, OBJ_H, OBJ_R, PERIOD, SIDES, SLOT_R, SLOT_ROT, SLOT_X, SLOT_Y, TRAY_H, TRAY_L, TRAY_W, rect,
                   ring)
@@ -55,12 +55,23 @@ GONE_FRAC = 0.15
 TURN_SURE = 0.08
 TURN_KEEP = 0.9
 SEATS = ("tam_giac", "luc_giac", "tru_vuong", "tru_tron")
+TINT_AT = (0.0, 0.3, 0.55, 0.75, 0.88)
+TINT_SOFT = 0.1
+TINT_MIN = 0.26
+TINT_UP = 1.4
+TINT_DOWN = 0.3
+TINT_LIFT = 0.05
+TINT_GREY = 0.12
+TINT_OUT = 1.22
+TINT_OPEN = 0.6
+EDGE_MM = 2.4
 SEAT_REACH = 7.0
 SEAT_FACING = 0.25
 SEAT_MIN = 6.0
 SEAT_N = 5
 FLAT_MAX = 4.5
 FLAT_K = 0.02
+FLAT_NOISE = 1.3
 FLAT_AT = (0.0, 0.3, 0.55, 0.8)
 FILL_UP = 0.5
 FILL_DOWN = 0.35
@@ -115,19 +126,28 @@ def rims(cam, kind, p, k, shapes=tuple(SLOT_X)):
     return {s: walk(slot_rim(cam, kind, s, p), STEP_PX * k, TRIM_PX * k) for s in shapes}
 
 
-def catch(shot, pts, nrm, reach, least, sign):
+def strips(cam, kind, p):
+    x, y = np.linspace(-TRAY_L / 2 + 4, TRAY_L / 2 - 4, 28), TRAY_W / 2 - EDGE_MM
+    return cam.project(lay(p, np.vstack([np.column_stack([x, np.full(28, s * y)]) for s in (-1, 1)])), TRAY_H[kind])
+
+
+def glow(cam, shot, kind, p):
+    return shot.lift(strips(cam, kind, p)) if shot.light else 1.0
+
+
+def catch(shot, pts, nrm, reach, least, sign, lift=None):
     if not len(pts):
         return np.zeros((0, 2)), np.zeros(0, bool), np.zeros(0, bool)
     open_ = ~(shot.at(shot.shut, pts) | shot.at(shot.arm, pts))
-    off, power = seek(shot.soft, pts, nrm, reach, sign)
-    return pts + nrm * off[:, None], open_ & (power > least), open_
+    off, power = seek(shot.soft if lift is None else shot.tone, pts, nrm, reach, sign)
+    return pts + nrm * off[:, None], open_ & (power * (lift or 1.0) > least), open_
 
 
 def rim_score(cam, shot, kind, p, b=RIM_BLEED):
     k = max(shot.k, 0.5)
-    out = {}
+    out, lift = {}, glow(cam, shot, kind, p)
     for s, (pts, nrm) in rims(cam, kind, p, k).items():
-        hit, ok, open_ = catch(shot, pts, nrm, RIM_REACH[0] * k, RIM_MIN, 1.0)
+        hit, ok, open_ = catch(shot, pts, nrm, RIM_REACH[0] * k, RIM_MIN, 1.0, lift)
         d = np.abs(signed_dist(hit, slot_rim(cam, kind, s, p)) / k + b) if len(hit) else np.zeros(0)
         n = max(1, int(open_.sum()))
         good = ok & (d < HIT_PX)
@@ -135,15 +155,21 @@ def rim_score(cam, shot, kind, p, b=RIM_BLEED):
     return out
 
 
-def flat(shot, poly):
+def flat(shot, poly, lift=1.0):
     mid = poly.mean(0)
     edge = np.vstack([poly + (np.roll(poly, -1, 0) - poly) * t for t in (0.0, 0.25, 0.5, 0.75)]) if len(poly) < 12 else poly[::2]
-    v = sample(shot.soft, np.vstack([mid + (edge - mid) * u for u in FLAT_AT]))
-    lo, mean, hi = np.percentile(v, (10, 50, 90))
-    return hi - lo <= FLAT_MAX + FLAT_K * max(0.0, 255.0 - mean)
+    pts, img = np.vstack([mid + (edge - mid) * u for u in FLAT_AT]), shot.tone
+    if shot.light:
+        h, w = img.shape
+        x0, y0 = np.clip(np.floor(pts.min(0)).astype(int) - 6, 0, (w - 8, h - 8))
+        x1, y1 = np.clip(np.ceil(pts.max(0)).astype(int) + 6, 8, (w, h))
+        img, pts = cv2.blur(img[y0:y1, x0:x1], (7, 7)), pts - [x0, y0]
+    v = sample(img, pts)
+    lo, mean, hi = np.percentile(v, (10, 50, 90)) * lift
+    return hi - lo <= FLAT_MAX + FLAT_K * max(0.0, 255.0 - mean) + FLAT_NOISE * shot.noise * lift
 
 
-def seat_score(cam, shot, kind, shape, p):
+def seat_score(cam, shot, kind, shape, p, lift=1.0):
     k = max(shot.k, 0.5)
     c = lay(p, np.array([[SLOT_X[shape], SLOT_Y[kind][shape]]]))[0]
     a = p[2] + math.radians(SLOT_ROT.get(shape, 0.0))
@@ -156,11 +182,11 @@ def seat_score(cam, shot, kind, shape, p):
         pts, nrm = walk(poly, STEP_PX * k, TRIM_PX * k)
         near = nrm @ (to / max(np.linalg.norm(to), 1e-9)) > SEAT_FACING
         pts, nrm = pts[near], nrm[near]
-        if len(pts) < SEAT_N or not flat(shot, poly):
+        if len(pts) < SEAT_N or not flat(shot, poly, lift):
             continue
         open_ = ~(shot.at(shot.shut, pts) | shot.at(shot.arm, pts))
-        off, power = seek(shot.soft, pts, nrm, SEAT_REACH * k, -1.0)
-        ok = open_ & (power > SEAT_MIN)
+        off, power = seek(shot.tone, pts, nrm, SEAT_REACH * k, -1.0)
+        ok = open_ & (power * lift > SEAT_MIN)
         if ok.sum() < SEAT_N:
             continue
         d = (pts - mid) / (40.0 * k)
@@ -175,28 +201,73 @@ def seat_score(cam, shot, kind, shape, p):
     return best
 
 
+def tray_ink(cam, shot, kind, p):
+    return np.median(shot.color(strips(cam, kind, p)), 0)
+
+
+def other(v, ink):
+    m, base = v[:, 2], max(float(ink[2]), 0.02)
+    gap = np.linalg.norm(v[:, :2] - ink[:2] * (m / base)[:, None], axis=1) / (m + TINT_SOFT)
+    return (gap > TINT_MIN) | (m > TINT_UP * base + TINT_LIFT) | (m < TINT_DOWN * base - TINT_LIFT)
+
+
+def tint_score(cam, shot, kind, shape, p, ink):
+    c = lay(p, np.array([[SLOT_X[shape], SLOT_Y[kind][shape]]]))[0]
+    a = p[2] + math.radians(SLOT_ROT.get(shape, 0.0))
+    r, best = OBJ_R[shape], 0.0
+    if shape == "cau":
+        lows = (TRAY_H[kind] - r + math.sqrt(max(0.0, r * r - SLOT_R[kind][shape] ** 2)),)
+    else:
+        lows = FLOORS[kind]
+    for z in lows:
+        poly = top_poly(cam, shape, c[0], c[1], a, r, h=OBJ_H, z0=z)
+        whole = poly if shape == "cau" else outline(cam, shape, c[0], c[1], a, r, h=z + OBJ_H - TRAY_H[kind], z0=TRAY_H[kind])
+        edge = np.vstack([poly + (np.roll(poly, -1, 0) - poly) * t for t in (0.0, 0.25, 0.5, 0.75)]) if len(poly) < 12 else poly[::3]
+        mid = poly.mean(0)
+        pts = np.vstack([mid + (edge - mid) * u for u in TINT_AT])
+        open_ = ~(shot.at(shot.shut, pts) | shot.at(shot.arm, pts))
+        if open_.mean() < TINT_OPEN:
+            continue
+        inside = float(other(shot.color(pts[open_]), ink).mean())
+        if inside < 0.5:
+            continue
+        around, _ = walk(whole, 6.0 * max(shot.k, 0.5), 0.0)
+        mid = whole.mean(0)
+        v = shot.color(mid + (around - mid) * TINT_OUT)
+        table = (np.linalg.norm(v[:, :2], axis=1) < TINT_GREY * v[:, 2]) & (v[:, 2] > 0.4)
+        stray = float((other(v, ink) & ~table).mean())
+        best = max(best, min(1.0, (inside - 0.4) / 0.5) * min(1.0, max(0.0, (0.75 - stray) / 0.35)))
+    return best
+
+
 def face_score(cam, shot, kind, p):
     rim = rim_score(cam, shot, kind, p)
-    seat = {s: seat_score(cam, shot, kind, s, p) for s in SEATS}
+    lift = glow(cam, shot, kind, p)
+    seat = {s: seat_score(cam, shot, kind, s, p, lift) for s in SEATS}
+    if shot.light:
+        ink = tray_ink(cam, shot, kind, p)
+        for s in SLOT_X:
+            seat[s] = max(seat.get(s, 0.0), tint_score(cam, shot, kind, s, p, ink))
     v = [max(a - 0.5 * b, seat.get(s, 0.0)) for s, (a, b, o) in rim.items() if o > 0.3]
     return (float(np.mean(v)) if len(v) > 1 else 0.0), rim, seat
 
 
 def fit_box(cam, shot, kind, start, reach=REACH):
     k = max(shot.k, 0.5)
-    q = np.array([start[0], start[1], start[2], BLEED])
+    q = np.array([start[0], start[1], start[2], shot.bleed])
+    sd = BLEED_SD * shot.loose
     for r in reach:
         pts, nrm, top, tn = edges(cam, kind, q, k)
         h1, ok1, op1 = catch(shot, pts, nrm, r * k, EDGE_MIN, -1.0)
-        h2, ok2, op2 = catch(shot, top, tn, r * k, EDGE_MIN, -1.0)
+        h2, ok2, op2 = catch(shot, top, tn, r * k, EDGE_MIN, -1.0, glow(cam, shot, kind, q))
         if ok1.sum() < 20:
             return None
         a, b = h1[ok1], h2[ok2]
 
         def res(v):
             d = signed_dist(a, tray_outline(cam, kind, v)) / k - v[3]
-            e = signed_dist(b, tray_top(cam, kind, v)) / k - v[3] if len(b) else np.zeros(0)
-            return np.r_[np.clip(d, -12, 12), 0.5 * np.clip(e, -12, 12), 3.0 * (v[3] - BLEED) / BLEED_SD]
+            e = signed_dist(b, tray_top(cam, kind, v)) / k - v[3] - shot.step if len(b) else np.zeros(0)
+            return np.r_[np.clip(d, -12, 12), 0.5 * np.clip(e, -12, 12), 3.0 * (v[3] - shot.bleed) / sd]
 
         q, f, _ = solve_lsq(res, q, [1.0, 1.0, 0.01, 0.3], iters=8, huber=1.0, tol=1e-4)
     e = np.minimum(np.abs(f[:-1]), CLIP_PX)
@@ -216,18 +287,20 @@ def fit_box(cam, shot, kind, start, reach=REACH):
 
 def fit_all(cam, shot, kind, start, rounds=2):
     k = max(shot.k, 0.5)
-    q = np.array([start[0], start[1], start[2], start[3] if len(start) > 3 else BLEED, RIM_BLEED])
+    q = np.array([start[0], start[1], start[2], start[3] if len(start) > 3 else shot.bleed, RIM_BLEED])
+    sd = BLEED_SD * shot.loose
     seen = {}
     for i in range(rounds):
         pts, nrm, top, tn = edges(cam, kind, q, k)
         h1, ok1, _ = catch(shot, pts, nrm, REACH[1 + i] * k, EDGE_MIN, -1.0)
-        h2, ok2, _ = catch(shot, top, tn, REACH[1 + i] * k, EDGE_MIN, -1.0)
+        lift = glow(cam, shot, kind, q)
+        h2, ok2, _ = catch(shot, top, tn, REACH[1 + i] * k, EDGE_MIN, -1.0, lift)
         a, b = h1[ok1], h2[ok2]
         if len(a) < 20:
             return None
         used = {}
         for s, (rp, rn) in rims(cam, kind, q, k).items():
-            hit, ok, open_ = catch(shot, rp, rn, RIM_REACH[i] * k, RIM_MIN, 1.0)
+            hit, ok, open_ = catch(shot, rp, rn, RIM_REACH[i] * k, RIM_MIN, 1.0, lift)
             if not open_.any():
                 continue
             d = np.abs(signed_dist(hit, slot_rim(cam, kind, s, q)) / k + q[4])
@@ -239,9 +312,9 @@ def fit_all(cam, shot, kind, start, rounds=2):
         def res(v):
             out = [np.clip(signed_dist(a, tray_outline(cam, kind, v)) / k - v[3], -12, 12)]
             if len(b):
-                out.append(0.5 * np.clip(signed_dist(b, tray_top(cam, kind, v)) / k - v[3], -12, 12))
+                out.append(0.5 * np.clip(signed_dist(b, tray_top(cam, kind, v)) / k - v[3] - shot.step, -12, 12))
             out += [np.clip(signed_dist(h, slot_rim(cam, kind, s, v)) / k + v[4], -12, 12) for s, h in used.items()]
-            out.append(np.array([3.0 * (v[3] - BLEED) / BLEED_SD, 3.0 * (v[4] - RIM_BLEED) / RIM_SD]))
+            out.append(np.array([3.0 * (v[3] - shot.bleed) / sd, 3.0 * (v[4] - RIM_BLEED) / RIM_SD]))
             return np.concatenate(out)
 
         q, f, _ = solve_lsq(res, q, [1.0, 1.0, 0.01, 0.3, 0.3], iters=6, huber=1.0, tol=1e-4)

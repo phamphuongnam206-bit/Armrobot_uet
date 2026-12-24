@@ -44,6 +44,7 @@ if [[ $what == all || $what == vision ]]; then
     for t in $HERE/vision/*_test.py; do
       show ${t:t:r} "$($PY $t | grep 'KET QUA' | tail -1)"
     done
+    show "white_cycle #2" "$($PY $HERE/vision/white_cycle_test.py 1 | grep 'KET QUA' | tail -1)"
   fi
 fi
 

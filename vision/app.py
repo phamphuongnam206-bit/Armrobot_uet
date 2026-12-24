@@ -307,7 +307,7 @@ class Engine:
             objs, mask = self.finder.detect(frame, self.cam, roi, quads, [t["hull"] for t in trays], shot)
             if live:
                 busy = cv2.resize(((shot.white > 0) | shot.arm).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
-                objs = self.tracker.update(objs, covered=self.covered(frame, busy))
+                objs = self.tracker.update(objs, covered=self.covered(frame, busy, not shot.light))
             for o in objs:
                 o["in_tray"], o["slot"] = next((k for k, t in enumerate(trays) if o.get("mx") is not None
                                                 and tray_gap(t, o["mx"], o["my"]) < 0), None), None
@@ -499,7 +499,7 @@ class Engine:
             save_cfg(self.cfg_path, self.cfg)
         return {"ok": ok, "msg": msg, "state": self.state()}
 
-    def covered(self, frame, mask):
+    def covered(self, frame, mask, hue=True):
         def test(o):
             x, y = o.get("fx", o["cx"]), o.get("fy", o["cy"])
             r = max(6, int(0.35 * o.get("size", 40.0)))
@@ -507,7 +507,7 @@ class Engine:
             x0, y0, x1, y1 = max(0, int(x) - r), max(0, int(y) - r), min(w, int(x) + r), min(h, int(y) + r)
             if x1 <= x0 or y1 <= y0:
                 return False
-            hit = arm_mask(frame[y0:y1, x0:x1])
+            hit = arm_mask(frame[y0:y1, x0:x1]) if hue else np.zeros((y1 - y0, x1 - x0), bool)
             if mask is not None and mask.shape[:2] == frame.shape[:2]:
                 hit = hit | (mask[y0:y1, x0:x1] > 0)
             return float(hit.mean()) > COVER_FRAC
@@ -798,6 +798,7 @@ class Engine:
             "trays": {k: self.trays.shapes(k) for k in self.trays.data},
             "base": self.base.state(self.cfg),
             "decision": self.decision if self.mode() == "model" else None,
+            "table": self.finder.table.state() if self.mode() == "model" else None,
             "aim": self.turner.state(self.decision, snap.get("trays", [])) if self.mode() == "model" else None,
             "lens": {"ready": self.cam.ready, "err": None if self.cam.err is None else round(self.cam.err, 2),
                      "height": round(self.cam.height)},

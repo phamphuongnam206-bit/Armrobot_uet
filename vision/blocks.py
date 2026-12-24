@@ -7,6 +7,7 @@ from bg import arm_mask
 from camera import sample, solve_lsq, turn
 from dims import OBJ_H, OBJ_R, PERIOD, SIDES, ring
 from seg import split_parts
+from table import LIT, LIT_MIN, TOP, Table
 
 HALF = 2
 MAT_K = 4
@@ -53,6 +54,17 @@ SEEN_MIN = 0.5
 ARM_HIDE = 0.12
 CUT_MAX = 0.2
 SURE = 1.25
+LIGHT_BLEED = -0.4
+LIGHT_LOOSE = 1.6
+LIGHT_STEP = 1.0
+LIGHT_THR = 0.4 * TOP
+DOUBT_MAX = 0.5
+TINT_SOFT = 0.05
+TINT_COS = 0.85
+TINT_LOW = 0.16
+TINT_HIGH = 0.27
+TINT_AREA = 0.3
+TINT_N = 1200
 SAME_PX = 0.8
 SAME_AREA = 0.015
 REFRESH_N = 12
@@ -158,17 +170,68 @@ def seek(img, pts, nrm, reach, sign=-1.0):
     return peak(sign * np.gradient(prof, 0.5, axis=1) * np.exp(-0.5 * (s / (0.6 * reach)) ** 2)[None], s)
 
 
+def same_tint(a, b):
+    s, t = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    if min(s, t) < TINT_LOW:
+        return max(s, t) < TINT_HIGH
+    return float(a @ b) > TINT_COS * s * t
+
+
+def two_tints(p):
+    q = p[::max(1, len(p) // TINT_N)]
+    c = np.median(q, 0)
+    d = ((q - c) ** 2).sum(1)
+    c = np.stack([c, q[int(np.argpartition(d, int(0.9 * (len(d) - 1)))[int(0.9 * (len(d) - 1))])]])
+    if same_tint(*c):
+        return None
+    for _ in range(5):
+        one = ((q - c[0]) ** 2).sum(1) <= ((q - c[1]) ** 2).sum(1)
+        if one.all() or not one.any():
+            return None
+        c = np.stack([np.median(q[one], 0), np.median(q[~one], 0)])
+    return None if same_tint(*c) else c
+
+
 class Shot:
-    def __init__(self, soft, shut, arm, k):
+    def __init__(self, soft, shut, arm, k, tone=None):
         self.soft, self.shut, self.arm, self.k = soft, shut, arm, k
+        self.light = tone is not None
+        self.tone = tone if self.light else soft
+        self.bleed, self.loose, self.step = (LIGHT_BLEED, LIGHT_LOOSE, LIGHT_STEP) if self.light else (BLEED, 1.0, 0.0)
+        self.doubt = self.ink = None
+        self.box = (0, 0, 0, 0)
+        self.noise = 0.0
+
+    def like(self, shut):
+        s = Shot(self.soft, shut, self.arm, self.k, self.tone if self.light else None)
+        s.doubt, s.ink, s.box, s.noise = self.doubt, self.ink, self.box, self.noise
+        return s
+
+    def lift(self, pts):
+        return LIT / max(LIT_MIN, float(np.median(sample(self.tone, pts)))) if self.light else 1.0
+
+    def edge(self, pts, nrm, reach, rim, top):
+        off, power = seek(self.soft, pts, nrm, reach)
+        if self.light and rim.any():
+            mid = top.mean(0)
+            off[rim], v = seek(self.tone, pts[rim], nrm[rim], reach)
+            power[rim] = v * self.lift(np.vstack([mid + (top - mid) * u for u in (0.0, 0.4, 0.7)]))
+        return off, power
+
+    def color(self, pts):
+        x0, y0 = self.box[:2]
+        p = np.asarray(pts, np.float32) - np.float32([x0, y0])
+        return cv2.remap(self.ink, p[:, 0].reshape(1, -1), p[:, 1].reshape(1, -1), cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)[0]
 
     def at(self, mask, pts):
         ij = np.round(pts / HALF).astype(int)
         return mask[np.clip(ij[:, 1], 0, mask.shape[0] - 1), np.clip(ij[:, 0], 0, mask.shape[1] - 1)]
 
 
-def refine(cam, shape, pts, start, k, iters=12, mix=False):
+def refine(cam, shape, pts, start, k, iters=12, mix=False, loose=1.0):
     r0 = OBJ_R[shape]
+    b0, b1 = start[4], 2.0 / (BLEED_SD * loose)
     spin = shape in PERIOD
 
     def res(p):
@@ -178,7 +241,7 @@ def refine(cam, shape, pts, start, k, iters=12, mix=False):
             e = signed_dist(pts, top_poly(cam, shape, p[0], p[1], a, p[3]))
             d = np.where(np.abs(e) < np.abs(d), e, d)
         d = d / k - p[4]
-        return np.r_[np.clip(d, -3 * CLIP_PX, 3 * CLIP_PX), 2.0 * (p[4] - BLEED) / BLEED_SD, 2.0 * (p[3] / r0 - 1.0) / R_SD]
+        return np.r_[np.clip(d, -3 * CLIP_PX, 3 * CLIP_PX), b1 * (p[4] - b0), 2.0 * (p[3] / r0 - 1.0) / R_SD]
 
     x, f, _ = solve_lsq(res, start, [1.0, 1.0, 0.05, 0.5, 0.3], iters=iters, huber=1.0, tol=1e-4)
     rms = float(np.sqrt(np.mean(np.minimum(np.abs(f[:-2]), CLIP_PX) ** 2)))
@@ -204,13 +267,13 @@ def polish(cam, shape, p, shot, lean=(0.0, 0.0), rounds=len(SEEK_PX)):
     def gaps(v, hs, hr):
         w = np.r_[v[:2], v[2] if spin else 0.0, v[3]]
         a = signed_dist(hs, outline(cam, shape, *w, lean=v[5:] * k)) / k - v[4] if len(hs) else np.zeros(0)
-        b = signed_dist(hr, top_poly(cam, shape, *w)) / k - v[4] if len(hr) else np.zeros(0)
+        b = signed_dist(hr, top_poly(cam, shape, *w)) / k - v[4] - shot.step if len(hr) else np.zeros(0)
         return a, b
 
     for i in range(rounds):
         pts, nrm, rim = model_edges(cam, shape, q, q[5:] * k, k)
         open_ = ~(shot.at(shot.shut, pts) | shot.at(shot.arm, pts))
-        off, power = seek(shot.soft, pts, nrm, SEEK_PX[i] * k)
+        off, power = shot.edge(pts, nrm, SEEK_PX[i] * k, rim, top_poly(cam, shape, *q[:4]) if shot.light else None)
         ok = open_ & (power > RIM_MIN)
         if ok.sum() < 10:
             return None
@@ -226,7 +289,7 @@ def polish(cam, shape, p, shot, lean=(0.0, 0.0), rounds=len(SEEK_PX)):
         def res(v):
             a, b = gaps(v, us, ur)
             lim = 3 * CLIP_PX
-            return np.r_[np.clip(a, -lim, lim), RIM_W * np.clip(b, -lim, lim), 2.0 * (v[4] - BLEED) / BLEED_SD,
+            return np.r_[np.clip(a, -lim, lim), RIM_W * np.clip(b, -lim, lim), 2.0 * (v[4] - shot.bleed) / (BLEED_SD * shot.loose),
                          2.0 * (v[3] / r0 - 1.0) / R_SD, 2.0 * v[5] / LEAN_SD, 2.0 * v[6] / LEAN_SD]
 
         q, _, _ = solve_lsq(res, q, [1.0, 1.0, 0.05, 0.5, 0.3, 1.0, 1.0], iters=6, huber=1.0, tol=1e-3)
@@ -251,7 +314,7 @@ def starts(cam, shape, hull, c, high):
     return rows[0][0], [(x, y, v[1]) for v in rows[:2]]
 
 
-def fit_block(cam, pts, hull, k, shapes=None):
+def fit_block(cam, pts, hull, k, shapes=None, bleed=BLEED, loose=1.0):
     hull = np.asarray(hull, np.float32).reshape(-1, 2)
     m = cv2.moments(hull)
     if m["m00"] <= 0 or len(pts) < 12:
@@ -274,7 +337,7 @@ def fit_block(cam, pts, hull, k, shapes=None):
             if v < max(IOU_MIN, top - 0.15):
                 continue
             for s in a:
-                p, err = refine(cam, shape, pts, [*s, OBJ_R[shape], BLEED], k, mix=mix)
+                p, err = refine(cam, shape, pts, [*s, OBJ_R[shape], bleed], k, mix=mix, loose=loose)
                 err *= MIX_COST if mix else 1.0
                 if shape not in best or err < best[shape]["err"]:
                     best[shape] = {"shape": shape, "p": p, "err": err, "mix": mix}
@@ -307,6 +370,7 @@ class Finder:
         self.keep = []
         self.mask = None
         self.area = (None, None)
+        self.table = Table()
 
     def region(self, shape, roi, grow):
         key = (shape, None if roi is None else np.asarray(roi, np.float32).round().tobytes())
@@ -316,10 +380,34 @@ class Finder:
 
     def reset(self):
         self.memo = []
+        self.table.reset()
+
+    def blocked(self, shape, quads):
+        block = np.zeros(shape, np.uint8)
+        for q in quads:
+            q = np.asarray(q, np.float32).reshape(-1, 2)
+            c = q.mean(0)
+            cv2.fillPoly(block, [np.round(((q - c) * MARK_GROW + c) / HALF).astype(np.int32)], 1)
+        return block
+
+    def look_light(self, frame, gray, roi, quads, k):
+        small = cv2.resize(frame, (frame.shape[1] // HALF, frame.shape[0] // HALF), interpolation=cv2.INTER_AREA)
+        area = self.region(small.shape[:2], roi, ROI_GROW * k)
+        block = self.blocked(area.shape, quads)
+        got = self.table.split(frame, area, block, k)
+        body, doubt = self.table.arm(cv2.GaussianBlur(small, (0, 0), 1.5), got["mask"], got["deep"], area, k)
+        near = np.ones((NEAR_PX + 1, NEAR_PX + 1), np.uint8)
+        shot = Shot(got["soft"], cv2.dilate(block | (area == 0).astype(np.uint8), near) > 0, cv2.dilate(body.astype(np.uint8), near) > 0, k, got["tone"])
+        shot.white = got["mask"] * (1 - body.astype(np.uint8))
+        shot.thr, shot.mat, shot.gray = np.full(area.shape, LIGHT_THR, np.float32), np.zeros(area.shape, np.float32), gray
+        shot.doubt, shot.ink, shot.box, shot.noise = doubt, got["ink"], got["box"], got["noise"]
+        return shot
 
     def look(self, frame, roi=None, quads=()):
         k = frame.shape[1] / 1920.0
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if self.table.is_light(gray, quads):
+            return self.look_light(frame, gray, roi, quads, k)
         soft = cv2.GaussianBlur(gray, (0, 0), 1.0 * max(k, 0.5)).astype(np.float32)
         small = cv2.resize(frame, (frame.shape[1] // HALF, frame.shape[0] // HALF), interpolation=cv2.INTER_AREA)
         g = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (0, 0), 0.8)
@@ -331,11 +419,7 @@ class Finder:
         pale = (hi - lo) * 255 <= SAT_MAX * np.maximum(hi, 1)
         arm = (arm_mask(calm) & (g > mat + ARM_GAP)).astype(np.uint8)
         arm = cv2.morphologyEx(arm, cv2.MORPH_OPEN, np.ones((ARM_OPEN, ARM_OPEN), np.uint8))
-        block = np.zeros(g.shape, np.uint8)
-        for q in quads:
-            q = np.asarray(q, np.float32).reshape(-1, 2)
-            c = q.mean(0)
-            cv2.fillPoly(block, [np.round(((q - c) * MARK_GROW + c) / HALF).astype(np.int32)], 1)
+        block = self.blocked(g.shape, quads)
         near = np.ones((NEAR_PX + 1, NEAR_PX + 1), np.uint8)
         shot = Shot(soft, cv2.dilate(block | (area == 0).astype(np.uint8), near) > 0, cv2.dilate(arm, near) > 0, k)
         shot.white = ((g > thr) & pale & (arm == 0) & (area > 0) & (block == 0)).astype(np.uint8)
@@ -354,7 +438,7 @@ class Finder:
             white = white * (1 - block)
             shut = shut | (cv2.dilate(block, np.ones((NEAR_PX + 1, NEAR_PX + 1), np.uint8)) > 0)
         white = cv2.morphologyEx(white, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        own = Shot(shot.soft, shut, shot.arm, k)
+        own = shot.like(shut)
         one = math.pi * (12.5 * cam.scale(OBJ_H)) ** 2
         most = math.pi * (23.0 * cam.scale(2 * 23.0)) ** 2
         n, lab, st, _ = cv2.connectedComponentsWithStats(white)
@@ -368,7 +452,19 @@ class Finder:
                 continue
             blob = (lab[y:y + h, x:x + w] == i).astype(np.uint8)
             level = [float(np.median(v[y:y + h, x:x + w][blob > 0])) for v in (shot.thr, shot.mat)]
-            out.extend(self.blob(own, cam, blob, (x, y, w, h), level, one, most))
+            parts = self.tints(shot, blob, (x, y, w, h), one) if shot.light else [blob]
+            if len(parts) > 1:
+                whole = self.blob(own, cam, blob, (x, y, w, h), level, one, most)
+                if len(whole) == 1 and whole[0]["shape"] and whole[0]["err"] < GOOD_PX:
+                    out.extend(whole)
+                    continue
+            for part in parts:
+                mine = own
+                if len(parts) > 1:
+                    rest = np.zeros(white.shape, np.uint8)
+                    rest[y:y + h, x:x + w] = np.maximum.reduce([v for v in parts if v is not part])
+                    mine = own.like(shut | (cv2.dilate(rest, np.ones((NEAR_PX + 1, NEAR_PX + 1), np.uint8)) > 0))
+                out.extend(self.blob(mine, cam, part, (x, y, w, h), level, one, most))
         self.unique(out)
         out.sort(key=lambda o: (o["cy"], o["cx"]))
         if roi is not None:
@@ -378,6 +474,26 @@ class Finder:
             cv2.drawContours(self.mask, [np.round(o["hull"]).astype(np.int32)], -1, 255, -1)
         self.memo = self.keep
         return out, self.mask
+
+    def tints(self, shot, blob, box, one, depth=2):
+        least = TINT_AREA * one / HALF ** 2
+        if depth == 0 or blob.sum() < 2 * least:
+            return [blob]
+        x, y, w, h = box
+        x0, y0 = x * HALF - shot.box[0], y * HALF - shot.box[1]
+        v = shot.ink[y0:y0 + h * HALF:HALF, x0:x0 + w * HALF:HALF]
+        if v.shape[:2] != blob.shape:
+            return [blob]
+        few = blob[::2, ::2] > 0
+        c = two_tints(v[::2, ::2, :2][few] / (v[::2, ::2, 2:][few] + TINT_SOFT)) if few.sum() > 20 else None
+        if c is None:
+            return [blob]
+        f = v[..., :2] / (v[..., 2:] + TINT_SOFT)
+        first = ((f - c[0]) ** 2).sum(2) <= ((f - c[1]) ** 2).sum(2)
+        parts = [cv2.morphologyEx((blob * side).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) for side in (first, ~first)]
+        if min(int(p.sum()) for p in parts) < least:
+            return [blob]
+        return [q for p in parts for q in self.tints(shot, p, box, one, depth - 1)]
 
     def contour(self, shot, blob, box, thr, grow=3):
         x, y, w, h = box
@@ -418,7 +534,7 @@ class Finder:
         info = {"seen": float((~cut & ~hid).mean()), "arm": float(hid.mean()), "cut": float(cut.mean())}
         o = None
         if AREA_MIN * one <= area <= AREA_MAX * most and cv2.contourArea(c) > SOLID_MIN * area and info["seen"] >= SEEN_MIN:
-            o = self.choose(cam, shot, fit_block(cam, pts[good], hull, shot.k), hull, info)
+            o = self.choose(cam, shot, fit_block(cam, pts[good], hull, shot.k, bleed=shot.bleed, loose=shot.loose), hull, info)
         return o, hull, pts, good, info
 
     def blob(self, shot, cam, blob, box, level, one, most):
@@ -433,6 +549,8 @@ class Finder:
         out, age = self.recall(cam, shot, key), 2 * len(self.keep) % REFRESH_N
         if out is None:
             out = self.solve(shot, cam, blob, box, level, c, hull, one, most)
+            if shot.doubt is not None and shot.doubt[box[1]:box[1] + box[3], box[0]:box[0] + box[2]][blob > 0].mean() > DOUBT_MAX:
+                out = [o for o in out if o["shape"]]
         else:
             out, age = out
         self.keep.append({"key": key, "objs": out, "age": age, "cam": cam.version})
@@ -509,7 +627,7 @@ class Finder:
         info = dict(info, touch=True)
         o = None
         if use.sum() * STEP_PX * k >= SEEN_MIN * cv2.arcLength(hull, True):
-            o = self.choose(cam, shot, fit_block(cam, pts[use], hull, k), hull, info)
+            o = self.choose(cam, shot, fit_block(cam, pts[use], hull, k, bleed=shot.bleed, loose=shot.loose), hull, info)
         return o or self.pack(cam, None, hull, info)
 
     def choose(self, cam, shot, fits, hull, info):

@@ -181,6 +181,8 @@ function showNote(){
  else if(S.seg_mode==='bg'&&Date.now()<doneUntil){cls='done';txt='Đã nhận diện nền xong, có thể đưa vật vào'}
  else if(S.seg_mode==='bg'&&S.bg.moved){cls='warn';txt='Camera bị xê dịch hoặc ánh sáng đổi nhiều. Giữ cố định camera, dọn trống khung rồi bấm Nhận diện lại nền.'}
  else if(S.seg_mode==='model'&&!S.work_area){cls='warn';txt='Chưa thấy đủ 4 mã trên bàn. Dọn vật che mã hoặc chỉnh lại camera.'}
+ else if(S.seg_mode==='model'&&S.table&&S.table.light&&S.table.burn>.5){cls='warn';txt='Mặt bàn bị cháy sáng, vật màu nhạt dễ bị sót. Giảm Phơi sáng ở thẻ Camera hoặc bớt đèn.'}
+ else if(S.seg_mode==='model'&&S.table&&S.table.light&&S.table.level<60){cls='warn';txt='Ảnh đang quá tối. Tăng Phơi sáng ở thẻ Camera hoặc thêm đèn.'}
  else if(S.seg_mode==='yolo'&&!S.yolo.loaded){cls='warn';txt=S.yolo.loading?'Đang tải model YOLO…':(S.yolo.error||'Chưa có model YOLO')}
  n.className=cls?cls:'hide';$('noteT').textContent=txt;
  $('noteB').classList.toggle('hide',bar===null);if(bar!==null)$('noteP').style.width=Math.max(0,Math.min(1,bar))*100+'%';
@@ -273,7 +275,7 @@ function render(){
  if(!dragging){$('bgt').value=S.bg_thr;$('sh').value=S.shadow}
  $('bgV').textContent=Number(S.bg_thr).toFixed(0);$('shV').textContent=Number(S.shadow).toFixed(2);
  $('bgSt').textContent=learn?`Đang nhận diện nền… còn ${Math.ceil(S.bg.left)} s. Để trống khung làm việc.`:'Đã nhận diện nền.';
- $('segNote').textContent=model?'Chỉ tìm vật nằm ngoài khay, trong vùng 4 mã. Biết trước kích thước vật và khay nên không cần học nền, không cần xác nhận khay rỗng.':S.seg_mode==='yolo'?'YOLO-seg tự tách và gọi tên từng vật, không cần học nền. Vật bị sót thì giảm "Độ tin tối thiểu", nhận nhầm thì tăng.':S.seg_mode==='bg'?'Vật bị sót thì giảm "Độ khác nền". Nền hoặc bóng bị nhận nhầm thành vật thì tăng "Độ khác nền" hoặc giảm mức "Bỏ bóng đổ". Đổi đèn hay dời camera thì bấm Nhận diện lại nền.':'Vật bị sót thì tăng ngưỡng. Giấy bị nhận nhầm thành vật thì giảm ngưỡng. Xem "Mặt nạ" để biết chương trình đang thấy gì.';
+ $('segNote').textContent=model?(!S.table?'':S.table.light?'Đang nhận: bàn sáng, tách vật theo màu khác mặt bàn (vật trắng, xám nhạt dễ bị sót). ':'Đang nhận: nền tối, tách vật sáng hơn nền. ')+'Chỉ tìm vật nằm ngoài khay, trong vùng 4 mã. Biết trước kích thước vật và khay nên không cần học nền, không cần xác nhận khay rỗng.':S.seg_mode==='yolo'?'YOLO-seg tự tách và gọi tên từng vật, không cần học nền. Vật bị sót thì giảm "Độ tin tối thiểu", nhận nhầm thì tăng.':S.seg_mode==='bg'?'Vật bị sót thì giảm "Độ khác nền". Nền hoặc bóng bị nhận nhầm thành vật thì tăng "Độ khác nền" hoặc giảm mức "Bỏ bóng đổ". Đổi đèn hay dời camera thì bấm Nhận diện lại nền.':'Vật bị sót thì tăng ngưỡng. Giấy bị nhận nhầm thành vật thì giảm ngưỡng. Xem "Mặt nạ" để biết chương trình đang thấy gì.';
  $('cap').textContent=S.size[0]?`${S.size[0]}×${S.size[1]}`:'';
  fillCams();
  if(!dragging){$('thr').value=S.thr;$('min').value=S.min_area}
