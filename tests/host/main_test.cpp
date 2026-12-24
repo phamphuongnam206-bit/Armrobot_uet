@@ -261,7 +261,7 @@ int main(int argc, char** argv) {
   usb("home"); waitStill(); usb("estop"); usb("u4 2000"); CHECK(goal(4) == 1700, "dung khan cap phai chan lenh u"); usb("resume");
   usb("home"); waitStill();
 
-  printf("15b) Mat ban: tu dieu khien thi khong chan, chuong trinh tu chay thi van chan\n");
+  printf("15b) Mat ban: mac dinh khong chan lenh nao, bat len thi chan het\n");
   auto below = [] { return !kin::poseOk(targetAngle[1], targetAngle[2], targetAngle[3]); };
   auto said = [](const char* t) { return Serial.out.find(t) != std::string::npos; };
   const char* CHAN = "Chan: dau kep xuong thap hon gioi han mat ban";
@@ -272,12 +272,15 @@ int main(int argc, char** argv) {
   usb("home"); waitStill(); usb("u2 820"); usb("u1 700"); waitStill(); float d1 = kin::lowNow(); usb("mu 0 0 0 0 0 -5"); waitStill(); CHECK(kin::lowNow() < d1 - 1, "phim ha xuong duoi mat ban phai duoc phep (%.1f -> %.1f)", d1, kin::lowNow());
   usb("home"); waitStill(); usb("play"); for (int k = 0; k < 4000 && playing; k++) spin(5); CHECK(goal(1) == 550 && said("Phat xong"), "phat lai lo trinh do tu tay luu phai chay het");
   usb("home"); waitStill(); usb("calu 2 park 420"); usb("calu 1 park 560"); CHECK(usInt(1, PARK[1]) == 560 && usInt(2, PARK[2]) == 420, "park do tu dat phai duoc nhan");
-  Serial.out.clear(); usb("#21 park"); CHECK(goal(1) == 1730 && said("\"id\":21,\"st\":\"err\""), "chuong trinh goi park cham ban thi phai chan");
-  Serial.out.clear(); usb("go 160 0 5"); CHECK(goal(1) == 1730 && said("Diem qua thap"), "go sat ban phai bi tu choi");
+  Serial.out.clear(); usb("#21 park"); waitStill(); spin(300); CHECK(goal(1) == 560 && goal(2) == 420 && said("\"id\":21,\"st\":\"done\"") && !said("\"st\":\"err\"") && !said(CHAN), "chuong trinh goi park thap cung khong chan");
+  usb("home"); waitStill(); Serial.out.clear(); usb("#22 go 160 0 5"); waitStill(); spin(300); CHECK(below() && said("\"id\":22,\"st\":\"done\"") && !said("Diem qua thap") && !said(CHAN), "go sat ban phai chay duoc");
+  printf("   #21 park va #22 go 160 0 5: chay toi noi, dau kep %.0f mm so voi mat ban\n", kin::lowNow());
+  usb("home"); waitStill();
   Serial.out.clear(); usb("park"); waitStill(); CHECK(goal(1) == 560 && goal(2) == 420 && !said(CHAN), "tu bam park thi khong chan");
   usb("cal_default"); usb("home"); waitStill();
   usb("calg guard 2"); usb("calg guard nan"); CHECK(!kin::guard, "gia tri sai phai bi tu choi");
   usb("calg guard 1"); Serial.out.clear(); usb("u2 820"); usb("u1 550"); CHECK(kin::guard && goal(1) == 1730 && said(CHAN), "bat chan thi phai chan lai");
+  Serial.out.clear(); usb("#23 go 160 0 5"); CHECK(goal(1) == 1730 && said("Diem qua thap") && said("\"id\":23,\"st\":\"err\""), "bat chan thi go sat ban phai bi tu choi");
   waitStill(); usb("home"); waitStill(); Serial.out.clear(); usb("play"); for (int k = 0; k < 4000 && playing; k++) spin(5); CHECK(said("Lo trinh cham gioi han mat ban"), "bat chan thi lo trinh cham ban phai dung");
   usb("cal_save"); reboot(); CHECK(kin::guard, "bat chan phai duoc luu"); usb("calg guard 0"); usb("cal_save"); reboot(); CHECK(!kin::guard, "tat chan phai duoc luu");
   usb("home"); waitStill();

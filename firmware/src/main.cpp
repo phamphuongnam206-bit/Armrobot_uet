@@ -65,7 +65,6 @@ float clampAngle(uint8_t ch, float a) { return constrain(a, SERVOS[ch].minAngle,
 
 uint32_t cmdId = 0;
 uint32_t pendId = 0;
-bool autoMove = false;
 
 void reply(uint32_t id, const char* st, String msg = "") {
   if (!id) return;
@@ -126,7 +125,7 @@ bool setTargets(const float* a) {
     if (t[i] != targetAngle[i]) changed = true;
   }
   if (!changed) return true;
-  if ((kin::guard || autoMove) && !kin::floorOk(t, OUT_TICK_MS / 1000.0f)) { notify("Chan: dau kep xuong thap hon gioi han mat ban"); return false; }
+  if (kin::guard && !kin::floorOk(t, OUT_TICK_MS / 1000.0f)) { notify("Chan: dau kep xuong thap hon gioi han mat ban"); return false; }
   memcpy(targetAngle, t, sizeof(t));
   motion::plan(targetAngle);
   stateDirty = true;
@@ -306,7 +305,6 @@ void handleCommand(String line, bool web = false) {
                    line == "estop" || line == "resume";
     if (!tracked) { reject("Lenh nay chua dung duoc so hieu: " + line); return; }
   }
-  autoMove = cmdId || line.startsWith("go ");
   if (otaBusy && line != "estop") { reject("Dang nap firmware - tam khoa dieu khien"); return; }
   int ch, val; float dr, dz, a;
   char c0 = line[0];
@@ -480,7 +478,7 @@ void handleCommand(String line, bool web = false) {
     for (uint8_t i = 0; i < NUM_SERVOS; i++)
       Serial.printf("  s%u bu 45=%.1f 135=%.1f khe ho=%.1f | dang bu %.2f do | park %ld us\n", i, comp::lin[i][0],
                     comp::lin[i][1], comp::gap[i], comp::out(i, motion::out(i)) - motion::out(i), usInt(i, PARK[i]));
-    Serial.printf("  Chong rung de: muc %u | de %s | chan mat ban khi tu dieu khien: %s\n", idle::mode,
+    Serial.printf("  Chong rung de: muc %u | de %s | chan mat ban: %s\n", idle::mode,
                   baseGate.every ? "dang giu luc" : "dang nha luc", kin::guard ? "bat" : "tat");
     Serial.printf("  WiFi %s: %u thiet bi, %u trang web | firmware %s, %u KB\n", AP_SSID, WiFi.softAPgetStationNum(),
                   (unsigned)ws.count(), __DATE__ " " __TIME__, ESP.getSketchSize() / 1024);

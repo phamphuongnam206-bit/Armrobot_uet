@@ -305,9 +305,9 @@ function buildCal(){
   <h4>Động học: để IK và mô hình 3D khớp tay thật</h4>`+
   KIN.map((k,i)=>`<label for="gz${i}">${k[0]}: xung khi ${k[1]} (µs) <small id="gk${i}" class="lbl"></small></label><input id="gz${i}" type="number" step="1"><select id="gd${i}"><option value="1">chiều +1</option><option value="-1">chiều −1</option></select>`).join('')+
   `<div class="hint">Chiều +1: tăng xung thì khâu ngóc lên. Kiểm tra bằng cách so mô hình 3D với tay thật ở vài tư thế.</div>
-  <h4>Chặn mặt bàn</h4><label for="gG">Khi bạn tự điều khiển</label><select id="gG"><option value="0">0 · Không chặn, tự canh</option><option value="1">1 · Chặn</option></select><span></span>
+  <h4>Chặn mặt bàn</h4><label for="gG">Áp dụng cho mọi lệnh</label><select id="gG"><option value="0">0 · Không chặn, tự canh</option><option value="1">1 · Chặn</option></select><span></span>
   <label for="gZ">Đầu kẹp thấp nhất (mm trên mặt bàn)</label><input id="gZ" type="number" step="1"><span></span>
-  <div class="hint">Không chặn: kéo, gõ xung, phím, Park, phát lại đều xuống được hết xung min/max. Chương trình tự chạy (vision) luôn giữ giới hạn mm này.</div>
+  <div class="hint">Không chặn: mọi lệnh, kể cả chương trình tự chạy, đều xuống được hết xung min/max, tự canh để đầu kẹp không chạm bàn. Số mm chỉ dùng khi chọn 1.</div>
   <h4>Chống rung đế</h4><label for="gC">Lực giữ của servo đế</label><select id="gC"><option value="0">0 · Luôn giữ</option><option value="1">1 · Đứng yên thì nhả</option><option value="2">2 · Như 1, đang xoay thì giữ nhẹ</option></select><span></span>
   <div class="hint">Đế đứng yên ở giữa mà rung: chọn 1. Đang xoay vẫn rung: thử 2, nếu xoay giật hơn thì về 1. Gần xung min/max đế luôn được giữ.</div>`;
  onCommit($('gF'),()=>{const f=+$('gF').value;if(f>0)send('calg osc '+Math.round(f*4096*(C.pre+1)))});

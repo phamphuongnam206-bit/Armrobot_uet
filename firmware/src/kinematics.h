@@ -131,7 +131,7 @@ inline uint8_t place(const float* from, float r, float z, float pitch, float* ou
   float t[NUM_SERVOS];
   uint8_t e = planar(from, r, z, pitch, t);
   if (e != IK_OK) return e;
-  if (!poseOk(t[CH_SHOULDER], t[CH_ELBOW], t[CH_WPITCH])) return IK_FLOOR;
+  if (guard && !poseOk(t[CH_SHOULDER], t[CH_ELBOW], t[CH_WPITCH])) return IK_FLOOR;
   memcpy(out, t, sizeof(t));
   return IK_OK;
 }

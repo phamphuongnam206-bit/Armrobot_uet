@@ -40,6 +40,7 @@ int main() {
   printf("   dung cu phap, thieu, thua, chu la: deu dung\n");
 
   printf("2) Luoi diem vung dat vat (x 95..200, y -100..100, z 35..65 mm), tu chon goc kep gan -90 nhat\n");
+  kin::guard = true;
   int n = 0, reach = 0, down = 0, floorHit = 0;
   float worst = 0, worstPitch = 0, pMin = 0, pMax = -180, rMin = 1e9f, rMax = 0;
   for (float x = 95; x <= 200; x += 15)
@@ -83,8 +84,13 @@ int main() {
   CHECK(kin::goSolve(from, g, t, used) == kin::IK_BAD, "goc kep = nan phai bao sai");
   CHECK(kin::goSolve(from, goal(-150, 0, 40), t, used) == kin::IK_LIMIT, "diem phia sau phai bao vuot gioi han de");
   CHECK(kin::goSolve(from, goal(160, 0, 5), t, used) == kin::IK_FLOOR, "diem sat ban phai bao dau kep cham ban");
+  kin::guard = false;
+  CHECK(kin::goSolve(from, goal(160, 0, 5), t, used) == kin::IK_OK && !kin::poseOk(t[CH_SHOULDER], t[CH_ELBOW], t[CH_WPITCH]), "tat chan thi diem sat ban phai chay duoc");
+  float px, py, pz, pp;
+  where(t, px, py, pz, pp);
+  CHECK(fabsf(px - 160) < 1 && fabsf(py) < 1 && fabsf(pz - 5) < 1, "tat chan: toi (%.1f, %.1f, %.1f)", px, py, pz);
   CHECK(!kin::ikSolve(from, NAN, 0, t), "ik nan phai bi tu choi");
-  printf("   ngoai tam voi, nan, vo cung, phia sau, sat ban: deu bao loi dung\n");
+  printf("   ngoai tam voi, nan, vo cung, phia sau: deu bao loi dung; sat ban: chi loi khi bat chan\n");
 
   printf("4) Goc kep chi dinh, chieu quay de, xoay co tay\n");
   float lo = 0, hi = 0;
