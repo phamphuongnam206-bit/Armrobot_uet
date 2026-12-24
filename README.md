@@ -46,6 +46,9 @@ Vision chỉ lo việc lấy vật nằm **ngoài khay** bỏ **vào khay**: tì
 Chương trình biết trước kích thước khay, ô và vật (`vision/dims.py`) nên không cần học nền, dạy khay hay xác nhận khay rỗng.
 
 - Cần thấy đủ 4 mã trên bàn. Chỉ tìm vật trong vùng 4 mã.
+- Chạy được trên nền tối lẫn bàn trắng, không cần chọn: chương trình so mặt bàn với giấy trắng của 4 mã. Thẻ **Tách vật khỏi nền** ghi đang nhận loại nào.
+- Trên bàn trắng, vật và khay màu gì cũng được, miễn khác màu mặt bàn. Bóng đổ và chỗ đèn phản chiếu được bỏ qua. Dễ bị sót: vật trắng hoặc xám nhạt; vật, khay màu tím đang chạm tay máy trong ảnh (bị coi là tay máy).
+- Mặt bàn bị cháy sáng hoặc ảnh quá tối thì trang hiện cảnh báo; chỉnh **Phơi sáng** ở thẻ **Camera**.
 - Khay tự nhận: khít hay rộng, quay chiều nào, tâm 5 ô. Tay hoặc cánh tay che khay thì giữ vị trí cũ.
 - Thứ tự chọn vật: vật đứng rời trước (cách vật khác và khay từ 15 mm), rồi tới vật gần ô của nó nhất. Đã chọn thì giữ, không nhảy qua lại.
 - Hai khay cùng có mặt thì ưu tiên khay khít. Muốn chọn tay: ô **Khay đang dùng**. Ô đã có vật thì không chọn làm chỗ thả.
@@ -153,8 +156,8 @@ Từ lần thứ hai có thể nạp qua WiFi, không cần cáp: xem mục **N�
 - Nút: Bắt đầu/Dừng lưu lộ trình, 💾 Lưu vào ESP32, Phát lại, Về mặc định, ⏏ Park, Dừng khẩn cấp/Tiếp tục.
 - **Tốc độ chung** (10–100%): áp cho mọi chuyển động, phím bấm và phát lại. Lần đầu chạy tay thật nên để khoảng 30%.
 - **Lộ trình**: dừng lưu thì lộ trình chỉ nằm tạm trong RAM, tắt nguồn là mất. Muốn giữ thì bấm **💾 Lưu vào ESP32** (ghi vào flash LittleFS). Nút đổi thành "✓ Đã lưu vào ESP32". Lưu lộ trình mới thì phải bấm lại.
-- **Chặn mặt bàn**: bạn tự điều khiển (kéo, gõ xung, phím, Park, phát lại) thì **không chặn**, tự canh để đầu kẹp không chạm bàn. Muốn chặn thì chọn ở tab Hiệu chỉnh → "Chặn mặt bàn".
-  - Lệnh của chương trình (`go` và lệnh có số hiệu `#`, ví dụ vision) luôn bị chặn ở giới hạn "Đầu kẹp thấp nhất", mặc định 10 mm trên mặt bàn.
+- **Chặn mặt bàn**: mặc định **không chặn** lệnh nào (kéo, gõ xung, phím, Park, phát lại, lệnh `go` và lệnh có số hiệu `#` của chương trình), tự canh để đầu kẹp không chạm bàn. Tay chỉ dừng ở xung min/max của từng khớp.
+  - Muốn chặn thì chọn ở tab Hiệu chỉnh → "Chặn mặt bàn": mọi lệnh đều bị chặn ở giới hạn "Đầu kẹp thấp nhất", mặc định 10 mm trên mặt bàn.
   - Khi chặn, ESP32 tính trước cả quãng đường đầu kẹp sẽ đi, từng bước 5 ms. Chỉ cần một điểm trên đường thấp hơn giới hạn là cả lệnh bị bỏ.
   - Nếu tay đang ở dưới giới hạn, lệnh bị chặn chỉ được đi khi không xuống thấp hơn chỗ hiện tại.
 - **Trạng thái WiFi** (góc trên phải): tên WiFi, độ mạnh sóng của chính máy đang mở trang (dBm, mạnh / trung bình / yếu), số thiết bị đang vào WiFi của tay.
@@ -176,7 +179,7 @@ Chỉnh trực tiếp trên web, servo chạy theo ngay, bấm **Lưu vào ESP32
 - Từng servo, tất cả bằng µs (số độ hiện dưới ô): xung min/max, mặc định, park, tốc độ, gia tốc. **Tâm 90°** và **Dải 180°** chỉ dùng để đổi xung ra độ, đổi hai số này không làm servo chạy.
 - Tần số PWM đo được (để bù sai số thạch anh PCA9685).
 - Điểm 0 và chiều của vai, khuỷu, gập cổ tay (để IK và mô hình 3D khớp tay thật).
-- Chặn mặt bàn: có chặn khi tự điều khiển hay không (mặc định không), và độ cao thấp nhất của đầu kẹp.
+- Chặn mặt bàn: có chặn hay không (mặc định không), và độ cao thấp nhất của đầu kẹp khi chọn chặn.
 - **Chống rung đế** (chỉ tác động khi đế ở 30–160°, gần min/max luôn giữ):
   - 0: luôn giữ lực;
   - 1 (mặc định): giảm lực khi sắp tới đích, đứng yên thì nhả hẳn sau khoảng 0,6 giây;
@@ -222,6 +225,6 @@ Lệnh Serial: `pc <kênh 0–15> <µs>` (xung thô ra một kênh PCA9685 bất
 
 Lệnh cho chương trình: `go x y z [góc kẹp|a] [xoay]` (mm tính từ mặt bàn, x ra trước, y sang trái; không ghi góc kẹp hoặc `a` thì tự chọn góc gần −90° nhất), `grip <0–100>` (% độ mở kẹp). Thêm số hiệu `#<số> ` trước `go`, `grip`, `home`, `park`, `estop`, `resume` thì ESP32 trả `@{"id":số,"st":"ack|done|err","msg":"..."}` (ack = bắt đầu chạy, done = tới nơi, err = lỗi kèm lý do). Thư viện Python: `vision/arm.py` (`Arm().go(200, 0, 50)`), chạy thử: `venv/bin/python vision/arm.py go 200 0 50`.
 
-Lệnh hiệu chỉnh: `cal <servo> pul <xung0> <xung180>`, `cal <servo> lim <min> <max>`, `cal <servo> home|park|vel|acc <giá trị>` (theo độ), `calu <servo> lim|home|park|vel|acc|pul ...` (như trên nhưng theo µs; `calu ... pul` giữ nguyên xung min/max/park và chỗ servo đang đứng), `calg osc <Hz>`, `calg kin <0-2> <góc 0> <1|-1>`, `calg floor <mm>`, `calg guard <0|1>` (chặn mặt bàn khi tự điều khiển), `calg calm <0|1|2>` (chống rung đế), `cal_save`, `cal_load`, `cal_default`.
+Lệnh hiệu chỉnh: `cal <servo> pul <xung0> <xung180>`, `cal <servo> lim <min> <max>`, `cal <servo> home|park|vel|acc <giá trị>` (theo độ), `calu <servo> lim|home|park|vel|acc|pul ...` (như trên nhưng theo µs; `calu ... pul` giữ nguyên xung min/max/park và chỗ servo đang đứng), `calg osc <Hz>`, `calg kin <0-2> <góc 0> <1|-1>`, `calg floor <mm>`, `calg guard <0|1>` (chặn mặt bàn, mặc định 0), `calg calm <0|1|2>` (chống rung đế), `cal_save`, `cal_load`, `cal_default`.
 
 Lệnh bộ bù: `calg comp <0|1>`, `calg sag <0-2> <độ>` (võng khi vươn ngang của vai/khuỷu/gập cổ tay), `cal <servo> lin <bù 45°> <bù 135°>`, `cal <servo> gap <độ>`.

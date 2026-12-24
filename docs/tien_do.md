@@ -2,6 +2,25 @@
 
 Cập nhật: 2026-12-24
 
+## 2026-12-24 (16:45): bỏ HẲN chặn mặt bàn. CODE XONG, CHƯA NẠP (Nam: "bỏ cả điều kiện ngắt khi chạm vào mặt đi, tôi sẽ tự điều khiển được để nó k bị chạm bàn")
+- Mặc định không còn lệnh nào bị chặn ở mặt bàn: kéo, phím, Park, phát lại, `go`, lệnh có số hiệu `#`. Chỉ còn giới hạn xung min/max từng khớp. Ô "Chặn mặt bàn" trong tab Hiệu chỉnh vẫn còn để bật lại khi cần (mặc định tắt).
+- Code: `main.cpp` bỏ `autoMove`, `kinematics.h` `place()` chỉ báo `IK_FLOOR` khi bật chặn. Test host 10/10, công cụ 2/2.
+- File nạp ở Desktop: `firmware_ota.bin` = S3 build "Dec 24 2026 16:45:23"; `firmware_ota_esp32_cu.bin` = board cũ "16:45:34". Hai bản này gồm luôn mọi thay đổi của bản "19:17:34" (chưa từng nạp).
+- **ESP32 đang chạy bản "18:05:50" nên vẫn chặn cho tới khi nạp.**
+
+## 2026-12-24 (tối): vision chạy trên BÀN TRẮNG, vật và khay nhiều màu. CODE XONG, CHƯA THỬ VỚI CAMERA USB TRÊN BÀN TRẮNG
+- **Điều kiện thi (Nam)**: bàn trắng hơi bóng, không được trải nền; vật và khay có nhiều màu, không biết trước; hình và kích thước y như bộ đang có. Nam chốt: "bạn tự tách nền và vật ra là được, còn vật thì tôi sẽ cố khác nền" (không cần làm vật trắng trên bàn trắng). Chưa rõ trước khi thi có được để bàn trống hay không, nên làm cách không cần học nền.
+- Hướng làm: ước lượng màu mặt bàn ngay trong ảnh, đổi ảnh thành "độ khác màu so với bàn" (bóng đổ cùng màu với bàn nên thành 0), rồi dùng lại phần khớp khối 3D. Nền tối giữ nguyên cách cũ, tự chọn theo độ sáng mặt bàn.
+- **Đã viết (17:30)**: `vision/table.py` (mới: tự biết bàn sáng hay tối bằng cách so mặt bàn với giấy trắng của 4 mã, ước lượng màu mặt bàn, tính độ khác màu, tách tay máy tím), `blocks.py` và `trayfit.py` dùng chung hai loại nền, ô có vật khác màu với khay nhận theo màu (`tint_score`), `camera.py` tính cỡ mã theo các ô đen trắng bên trong khi không thấy mép giấy (`cell_quad`, ô đen thật 29,48 mm, kiểm trên 52 ảnh thật: dao động ±0,15%).
+- Đo trên cảnh dựng `tests/vision/whitetable.py` (13 màu, bóng đổ, đốm sáng, nén JPEG): 289/289 vật đúng hình, 116/116 khay đúng loại và chiều; tâm vật sai trung bình 0,27 mm (tối đa 0,55), tâm ô 0,18 mm (tối đa 0,39). Tốc độ khoảng 70–95 ms một khung (nền tối 60).
+- **Sửa thêm (22:40)**: (1) `camera.cell_quad` đo cỡ mã bằng tất cả cạnh ô trong mã, lặp 6 vòng: ảnh mất nét không còn làm sai tỉ lệ (trước lệch tới 5 mm, nay tb 0,42 mm, max 1,0 mm); `PRINT_MM` = 29,86 (cỡ in thật, chỉnh trên 48 ảnh thật). (2) `table.split` kẹp tỉ số màu ở 1: chỗ đèn phản chiếu chỉ làm sáng thêm nên không bao giờ thành vật. Đã thử sọc sáng ±25%, đèn vàng/lạnh, ảnh tối 60–90, cháy sáng 320: đúng hết.
+- **Sửa thêm (22:50)**: tìm tay máy sau khi cân bằng trắng theo màu bàn (đèn vàng không còn làm mất màu tím); mức nhiễu tối thiểu `NOISE_MIN`; trang vision ghi "Đang nhận: bàn sáng / nền tối" và cảnh báo "Mặt bàn bị cháy sáng" (`burn` > 0,5) hoặc "Ảnh đang quá tối" (mức < 60). Bài test mới `white_test.py` và `white_cycle_test.py` (bộ 0 và 1) đạt.
+- **Vật hai màu** (dán nhãn, sơn hai màu): thử khớp cả khối trước, không khớp mới tách theo màu, 20/20 đúng.
+- **Kết quả cuối (22:53)**: 35/35 mục test vision đạt (34 file + `white_cycle_test.py 1`), nền tối không đổi. 24 cảnh bàn trắng mới: 93/93 vật, 40/40 khay, 199/200 ô (1 ô "chưa rõ": cầu cùng màu khay); tâm vật tb 0,25 mm, tối đa 0,81; tâm ô tb 0,25, tối đa 0,57. Ảnh khay thật tô màu đặt lên ảnh bàn thi: 28/28 khay, không ô trống nào bị báo có vật. Tốc độ một khung (máy ở chế độ tiết kiệm pin): 74 ms khi có 1 khay, 107 ms khi có 2 khay (nền tối 65).
+- **Giới hạn đã biết**: vật gần trắng / xám nhạt dễ sót; vật, khay màu tím chạm tay máy trong ảnh thì bị coi là tay máy; cầu cùng màu với khay thì ô báo "chưa rõ"; mặt bàn cháy sáng nặng (gấp rưỡi mức trắng) làm mất vật màu be, hồng (trang có cảnh báo).
+- **Việc tiếp**: (1) cắm camera USB, chụp thử trên bàn trắng thật; (2) hỏi Nam: lúc thi có được dán 4 mã lên bàn không (cả vision dựa vào 4 mã này). Đã đẩy lên GitHub ngày 2026-12-25, nhánh `cap-nhat-2026-12-24` (chưa gộp vào `main`).
+- Khó: vật trắng (chìm vào bàn), xám / đen (giống bóng), tím và xanh dương đậm (trùng màu tay máy, `ARM_HUE` 112–148).
+
 ## 2026-12-24 (chiều): vision quay ĐẾ tới vật và tới ô. CODE XONG, CHƯA THỬ VỚI TAY THẬT (Nam: "việc của vision là có thể ra lệnh để quay đế sang đúng chỗ vị trí, còn xung hạ, ghép các thứ tôi có thể cung cấp cho b")
 - **Phân việc**: vision chỉ được ra lệnh cho đế (servo 1). Xung hạ, kẹp, thả và cách ghép các bước do Nam đưa, không tự đặt.
 - `vision/aim.py` (mới): tính xung đế từ toạ độ mm trên bàn. Hiệu chỉnh = 1 lần bấm tâm trục đế + các điểm "Lưu điểm" (kẹp chỉ đúng tâm vật, ghi lại xung). Tự tìm tâm trục, hướng 1665 µs, độ lệch ngang của kẹp, độ dốc µs/độ. Lưu ở `config.json` mục `aim` (`axis`, `rows`), theo mm trên bàn nên dời camera không phải làm lại.
